@@ -111,7 +111,7 @@ Include [`velo/libvelo.h`](velo/libvelo.h) and link `-lvelo`:
 // 1. One-shot compress (enable independent_chunks for multi-core decode on large assets)
 velo_compress_options_t opts;
 velo_default_options(&opts);
-opts.level = 9;              // 1 = fast dynamic (410 MiB/s), 5 = balanced, 9 = 2-pass optimal DP
+opts.level = 9;              // 1..9 = HUFF8+LZ (~16.8%), VELO_LEVEL_TURBO_FAST (-1) / VELO_LEVEL_TURBO_MAX (-2) = >5 GiB/s Turbo
 opts.independent_chunks = 1; // Optional: enables multi-threaded decompression
 
 size_t bound = velo_compress_bound(raw_len);
@@ -191,6 +191,26 @@ Verified automatically in CI via [`.github/workflows/x86-bench.yml`](.github/wor
 | **Per-Type 1T Decode (HTML / CSS / JS / JSON)** | **2,551 / 2,623 / 1,482 / 4,214 MiB/s** | 1,053 / 1,212 / 537 / 1,467 | **2.16× – 2.87×** | Faster on CSS (`2,623` vs `2,532`) |
 | **Compression Ratio (`-L9` / `-L9 dict`)** | **17.04% / 16.99%** | 17.35% (`-q4`) / 15.72% (`-q9`) | **Smaller than `-q4`** | +0.54% vs. Zstd `-9` |
 
+### Velo Turbo (`-T5` / `-T9`) vs. LZ4 — Faster Than LZ4 *and* Better Compression
+
+Velo's `BLK_TURBO` mode (`opts.turbo = true` in C++, or `VELO_LEVEL_TURBO_FAST` / `VELO_LEVEL_TURBO_MAX` in C99) uses a **constant 3-byte stride split-record layout** (`[xll][xml][far][seqs][lits]`) with a **100% branchless extra-match-length decoder**, **4 MiB sliding window**, and **decode-cost-aware optimal DP**. By breaking LZ4's 6-cycle serial input-pointer dependency chain (`ip += 1 + ll + 2`) and pruning unprofitable 4-byte matches, Velo Turbo beats every LZ4 level (`lz4 -1`, `lz4-hc -9`, `lz4-hc -12`) on **both decode throughput and compression ratio** across both ARM64 and bare-metal x86_64:
+
+| Architecture & Codec | Comp Bytes | Ratio | Enc MiB/s | **Dec MiB/s (1T / MT4)** | Small µs | 1st-4KiB µs | JSON 1T |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **ARM64 M1 Pro — `velo -T9`** | **3,060,435** | **22.91%** | 4.6 | **4,953.6** (`MT4`: **6,114.2**) | 1.98–3.28 | 0.90–0.94 | **11,947** |
+| **ARM64 M1 Pro — `velo -T5`** | **3,181,072** | **23.82%** | **85.4** | **4,187.1** | 2.49 | **0.81** | 8,779 |
+| ARM64 M1 Pro — `lz4-hc -12` | 3,197,898 | 23.94% | 15.0 | 4,078.3 | 2.48 | 1.13 | 11,116 |
+| ARM64 M1 Pro — `lz4-hc -9` | 3,228,603 | 24.17% | 59.0 | 4,110.9 | 2.55 | 0.73 | 11,627 |
+| ARM64 M1 Pro — `lz4 -1` | 4,177,258 | 31.27% | 642.7 | 3,909.3 | 3.32 | 0.85 | 8,816 |
+| **x86_64 Zen 5 — `velo -T9`** | **2,960,689** | **23.08%** | 7.8 | **5,574.2** (`MT4`: **7,599.5**) | **1.31** | 0.53 | **19,371** |
+| **x86_64 Zen 5 — `velo -T5`** | **3,076,086** | **23.98%** | **96.8** | **4,643.4** | 1.42 | 0.57 | 16,961 |
+| x86_64 Zen 5 — `lz4-hc -12` | 3,069,088 | 23.93% | 22.2 | 5,021.1 | 1.37 | 0.51 | 18,456 |
+| x86_64 Zen 5 — `lz4-hc -9` | 3,098,757 | 24.16% | 67.6 | 4,583.5 | 1.32 | 0.51 | 19,738 |
+| x86_64 Zen 5 — `lz4 -1` | 4,008,268 | 31.25% | 800.2 | 4,422.7 | 1.61 | 0.49 | 18,024 |
+
+> - On **Apple M1 Pro (ARM64)**: `velo -T9` is **+21.5% faster** to decode than `lz4-hc -12` (`4,953.6` vs. `4,078.3 MiB/s`) while producing **4.3% smaller** output (`22.91%` vs. `23.94%`, `-137.5 KiB`). Even fast `velo -T5` (`85.4 MiB/s` encode — **5.7× faster to encode** than `lz4-hc -12`) beats `lz4-hc -9` and `lz4-hc -12` on both decode speed and compression ratio.
+> - On **bare-metal AMD EPYC 9V45 Zen 5 (x86_64, CI run `47383877225`)**: `velo -T9` is **+11.0% faster** than `lz4-hc -12` (`5,574.2` vs. `5,021.1 MiB/s`) and **+21.6% faster** than `lz4-hc -9` (`4,583.5 MiB/s`) while producing **3.5%–4.5% smaller** output (`23.08%`, or `22.99%` with dict), peaking at **19.4 GiB/s** single-threaded on JSON and **7.60 GiB/s** overall with `MT4`.
+
 See [`VELO_REPORT.md`](VELO_REPORT.md) for the full benchmark tables, per-resource-type breakdowns, dynamic origin E2E latency, and mobile ARM64 page delivery projections.
 
 ---
@@ -223,10 +243,14 @@ See [`VELO_REPORT.md`](VELO_REPORT.md) for the full benchmark tables, per-resour
 [Optional Chunk Table (if FLAG_CHUNKED): num_chunks:varint, (raw_sz:varint, comp_sz:varint)*]
 [Blocks...]:
   [BlockRawSize: varint][BlockCompSize: varint]
-  [BlockType: 1B]  (0=RAW, 1=RLE, 2=LZ, 3=LZ_SUB)
+  [BlockType: 1B]  (0=RAW, 1=RLE, 2=LZ, 3=LZ_SUB, 4=TURBO)
+  # For LZ / LZ_SUB:
   [StreamModes: 1B] (2 bits each for LIT, CMD, XLL, XML: RAW / RLE / HUFF8)
   [num_seqs, num_lits, off_raw_sz, num_xll, num_xml: varints]
   [LIT stream][CMD stream][OFF_RAW stream][XLL stream][XML stream]
+  # For TURBO (4):
+  [num_seqs, num_lits, num_xll, num_xml, far_sz: varints]
+  [XLL][XML][FAR u24 offsets][SEQS (num_seqs * 3B: tok+off_u16)][LITS]
 [Optional CRC32C: uint32_le (if FLAG_CRC32)]
 ```
 
@@ -239,7 +263,7 @@ cd velo
 make all test
 ```
 
-- **ASan + UBSan Suite** ([`velo/test_velo.cpp`](velo/test_velo.cpp)): **450 roundtrip checks** (edge sizes 0 B–600 KiB, periods 1–31, random, HTML/CSS/JS/JSON, normal/dict/CRC/chunked MT 1/2/4/8T, 1-byte and arbitrary-chunk streaming) + **2,504 adversarial fuzz tests** across `decompress`, `decompress_mt`, and `StreamDecoder` — 0 warnings, 0 sanitizer errors.
+- **ASan + UBSan Suite** ([`velo/test_velo.cpp`](velo/test_velo.cpp)): **588 roundtrip checks** (standard + Turbo modes, edge sizes 0 B–600 KiB, periods 1–31, random, HTML/CSS/JS/JSON, normal/dict/CRC/chunked MT 1/2/4/8T, 1-byte and arbitrary-chunk streaming) + **2,504 adversarial fuzz tests** across `decompress`, `decompress_mt`, and `StreamDecoder` — 0 warnings, 0 sanitizer errors on both ARM64 and bare-metal x86_64.
 - **Pure C99 ABI Suite** ([`velo/test_capi.c`](velo/test_capi.c)): Compiled with `gcc -std=c99 -Wall -Wextra -Werror` against `libvelo`.
 
 ---

@@ -1068,6 +1068,16 @@ static inline bool read_extra_len(const uint8_t*& p, const uint8_t* end, uint32_
     return true;
 }
 
+#if VELO_X86
+// Guaranteed 100% branchless 2-instruction conditional move on x86_64.
+// Prevents GCC from converting 50/50 ternary selects into mispredicted je/jne branches!
+static inline uint64_t x86_cmov_eq(uint32_t a, uint32_t b, uint64_t if_eq, uint64_t if_ne) {
+    uint64_t res = if_ne;
+    asm("cmp %2, %1\n\tcmove %3, %0" : "+r"(res) : "r"(a), "r"(b), "r"(if_eq) : "cc");
+    return res;
+}
+#endif
+
 template <bool IS_SUB, bool HAS_DICT>
 static __attribute__((noinline)) bool execute_lz_block(
     uint8_t* __restrict out_base, size_t block_pos, size_t block_size,
@@ -1102,8 +1112,8 @@ static __attribute__((noinline)) bool execute_lz_block(
         uint32_t is_xll = (ll == 3);
         uint32_t is_xml = (ml == 18);
 #if VELO_X86
-        ll += is_xll ? static_cast<uint32_t>(*xll_ptr) : 0u;
-        ml += is_xml ? static_cast<uint32_t>(*xml_ptr) : 0u;
+        ll += static_cast<uint32_t>(x86_cmov_eq(ll, 3u, static_cast<uint64_t>(*xll_ptr), 0ull));
+        ml += static_cast<uint32_t>(x86_cmov_eq(ml, 18u, static_cast<uint64_t>(*xml_ptr), 0ull));
 #else
         uint32_t xll_add = (-is_xll) & static_cast<uint32_t>(*xll_ptr);
         asm("" : "+r"(xll_add));
@@ -1159,14 +1169,18 @@ static __attribute__((noinline)) bool execute_lz_block(
 
         uint32_t raw_o = load_u16(off_raw);
 #if VELO_X86
-        uint32_t new_off = (off_mode == 3) ? (raw_o + OFF_U16_BASE) : ((raw_o & 0xFFu) + 1u);
-        off_raw += (off_mode >= 2) ? (off_mode - 1u) : 0u;
+        uint64_t new_off = x86_cmov_eq(off_mode, 3u,
+                                       static_cast<uint64_t>(raw_o + OFF_U16_BASE),
+                                       static_cast<uint64_t>((raw_o & 0xFFu) + 1u));
+        uint32_t hi_bit = off_mode >> 1;
+        off_raw += hi_bit + (off_mode & hi_bit);
         if (__builtin_expect(new_off == OFF_U24_BASE, 0)) {
             new_off = OFF_U24_BASE + (load_u32(off_raw) & 0xFFFFFFu);
             off_raw += 3;
         }
-        uint64_t off = (off_mode == 0) ? r0 : ((off_mode == 1) ? r1 : static_cast<uint64_t>(new_off));
-        r1 = (off_mode == 0) ? r1 : r0;
+        uint64_t off_123 = x86_cmov_eq(off_mode, 1u, r1, new_off);
+        uint64_t off = x86_cmov_eq(off_mode, 0u, r0, off_123);
+        r1 = x86_cmov_eq(off_mode, 0u, r1, r0);
         r0 = off;
 #else
         uint32_t m_u16 = static_cast<uint32_t>(-static_cast<int32_t>(off_mode == 3));
@@ -1191,21 +1205,6 @@ static __attribute__((noinline)) bool execute_lz_block(
         size_t cur_pos = static_cast<size_t>(op - out_base);
         if (__builtin_expect(off <= cur_pos, 1)) {
             const uint8_t* mp = op - off;
-#if VELO_X86
-            if (__builtin_expect(off >= 16, 1)) {
-                _mm_storeu_si128(reinterpret_cast<__m128i*>(op),
-                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(mp)));
-                if (__builtin_expect(ml > 16, 0)) {
-                    if (off >= 32) {
-                        wild_copy32(op + 16, mp + 16, ml - 16);
-                    } else {
-                        wild_copy16(op + 16, mp + 16, ml - 16);
-                    }
-                }
-            } else {
-                copy_overlap_wild(op, mp, static_cast<uint32_t>(off), ml);
-            }
-#else
             if (__builtin_expect(off >= 32, 1)) {
                 wild_copy32(op, mp, ml);
             } else if (off >= 16) {
@@ -1213,7 +1212,6 @@ static __attribute__((noinline)) bool execute_lz_block(
             } else {
                 copy_overlap_wild(op, mp, static_cast<uint32_t>(off), ml);
             }
-#endif
         } else if constexpr (HAS_DICT) {
             size_t dict_back = off - cur_pos;
             if (__builtin_expect(dict_back > dict_size, 0)) return false;

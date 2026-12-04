@@ -333,31 +333,6 @@ static __attribute__((noinline)) bool decode_lut6(const uint8_t* p, const uint8_
                                       _mm256_and_si256(_mm256_slli_epi32(v, 6), m3));
         return _mm256_or_si256(r01, r23);
     };
-  #if defined(__AVX512VBMI__) && defined(__AVX512VL__)
-    const __m512i lut64 = _mm512_loadu_si512(reinterpret_cast<const void*>(lut));
-    if (psz >= 52u) {
-        const uint8_t* s64 = p_end - 52u;
-        while (i + 64u <= n && s <= s64) {
-            __m256i i0 = unpack32(s);
-            __m256i i1 = unpack32(s + 24);
-            s += 48;
-            __m512i idx64 = _mm512_inserti64x4(_mm512_castsi256_si512(i0), i1, 1);
-            _mm512_storeu_si512(reinterpret_cast<void*>(dst + i), _mm512_permutexvar_epi8(idx64, lut64));
-            i += 64;
-        }
-    }
-    if (psz >= 28u) {
-        const uint8_t* s32 = p_end - 28u;
-        while (i + 32u <= n && s <= s32) {
-            __m256i idx = unpack32(s);
-            s += 24;
-            __m512i idx512 = _mm512_castsi256_si512(idx);
-            __m512i res = _mm512_permutexvar_epi8(idx512, lut64);
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm512_castsi512_si256(res));
-            i += 32;
-        }
-    }
-  #else
     const __m256i t0 = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(lut + 0)));
     const __m256i t1 = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(lut + 16)));
     const __m256i t2 = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(lut + 32)));
@@ -379,7 +354,6 @@ static __attribute__((noinline)) bool decode_lut6(const uint8_t* p, const uint8_
             i += 32;
         }
     }
-  #endif
 #endif
 
     size_t bit_pos = 0;

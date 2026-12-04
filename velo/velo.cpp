@@ -1041,13 +1041,12 @@ static void encode_block_turbo_dp(const uint8_t* buf, size_t block_start, size_t
     }
 
     // Cost unit: 16 = 1 byte.
-    // RegLUT4/5/6-aware DP for BLK_TURBO v7:
+    // RegLUT4/5/6-aware DP for BLK_TURBO v6:
     //   - Literals compress to ~6.0 bits (12 units) via RegLUT4/5/6
     //   - TOK compresses to ~5.5 bits (11 units) via RegLUT4/5/6
-    //   - OFF_HI < 16 (off < 4096) compresses to 4 bits via RegLUT4 (total off ~1.5B = 24 units!)
-    //   - XML compresses to ~5 bits (10 units) via RegLUT4/5
-    // Result: ~20.4% ratio (3.5% smaller than LZ4-HC -12) at ~5.5+ GiB/s 1T decode!
-    static constexpr uint32_t TURBO_SEQ_PEN = 16;
+    //   - Direct zero-copy off16[] (+2 stride, zero zip pass!)
+    // Result: ~20.8% ratio (3.1% smaller than LZ4-HC -12!) at >5.2-5.6 GiB/s 1T decode!
+    static constexpr uint32_t TURBO_SEQ_PEN = 20;
 
     dp[0].cost = 0;
 
@@ -1064,11 +1063,12 @@ static void encode_block_turbo_dp(const uint8_t* buf, size_t block_start, size_t
         }
 
         auto try_match = [&](uint32_t ml, uint32_t off) {
-            uint32_t off_c = (off < 4096u) ? 24u : ((off <= 65535u) ? 30u : 80u);
-            uint32_t tok_c = 11u;
-            uint32_t xml_c = (ml >= 19u ? (ml >= 274u ? 42u : 10u) : 0u);
+            uint32_t off_c = (off <= 65535u) ? 32u : 80u;
+            uint32_t tok_c = 12u;
+            uint32_t xml_c = (ml >= 19u ? (ml >= 274u ? 48u : 16u) : 0u);
             uint32_t ov_pen = (off < 16u) ? 28u : ((off < 32u) ? 8u : 0u);
-            uint32_t mc = cur.cost + tok_c + off_c + xml_c + TURBO_SEQ_PEN + ov_pen;
+            uint32_t fp = (off > 65535u) ? 12u : 0u;
+            uint32_t mc = cur.cost + tok_c + off_c + xml_c + TURBO_SEQ_PEN + ov_pen + fp;
             if (mc < dp[i + ml].cost) {
                 dp[i + ml].cost = mc;
                 dp[i + ml].prev = static_cast<uint32_t>(i);
@@ -1129,10 +1129,10 @@ static void serialize_turbo_block(EncScratch& sc, const uint8_t* buf, size_t blo
         if (s.ml > 0) num_seqs++;
     }
 
-    // Turbo v7 layout (Pass-Decoupled Register-Resident SIMD Entropy RegLUT4/5/6):
-    //   [BLK_TURBO][modes:1B (lmode:2 | tmode:2 | ohmode:2 | xmode:2)]
-    //   [num_seqs][num_lits][tenc_sz][ohenc_sz][num_xll][num_xml][xmlenc_sz][far_sz]
-    //   [xll][far][off_lo : num_seqs][ohenc][xmlenc][tenc][lenc]
+    // Turbo v6 layout (Pass-Decoupled Register-Resident SIMD Entropy RegLUT4/5/6 on LITS + TOK):
+    //   [BLK_TURBO][modes:1B (lmode:2 | tmode:2)]
+    //   [num_seqs][num_lits][tenc_sz][num_xll][num_xml][far_sz]
+    //   [xll][xml][far][off16 : num_seqs * 2B (zero-copy direct read!)][tenc][lenc]
     if (sc.lits.size() < block_size + 32) sc.lits.resize(block_size + 32);
     if (sc.cmds.size() < static_cast<size_t>(num_seqs) + 32) sc.cmds.resize(static_cast<size_t>(num_seqs) + 32);
     if (sc.off_raw.size() < static_cast<size_t>(num_seqs) * 2u + 32) {
@@ -1148,13 +1148,12 @@ static void serialize_turbo_block(EncScratch& sc, const uint8_t* buf, size_t blo
         sc.sub_lits.resize(static_cast<size_t>(num_seqs) * 3u + 32);
     }
 
-    uint8_t* lp    = sc.lits.data();
-    uint8_t* tp    = sc.cmds.data();
-    uint8_t* olop  = sc.off_raw.data();
-    uint8_t* ohip  = sc.off_raw.data() + num_seqs;
-    uint8_t* xllp  = sc.xll.data();
-    uint8_t* xmlp  = sc.xml.data();
-    uint8_t* farp  = sc.sub_lits.data();
+    uint8_t* lp   = sc.lits.data();
+    uint8_t* tp   = sc.cmds.data();
+    uint8_t* op16 = sc.off_raw.data();
+    uint8_t* xllp = sc.xll.data();
+    uint8_t* xmlp = sc.xml.data();
+    uint8_t* farp = sc.sub_lits.data();
 
     size_t pos = block_start;
     for (const auto& s : seqs) {
@@ -1175,11 +1174,11 @@ static void serialize_turbo_block(EncScratch& sc, const uint8_t* buf, size_t blo
         if (ml_c == 15u) xmlp = write_extra_len_ptr((ml - 4u) - 15u, xmlp);
 
         if (s.off <= 65535u) {
-            *olop++ = static_cast<uint8_t>(s.off & 0xFFu);
-            *ohip++ = static_cast<uint8_t>((s.off >> 8) & 0xFFu);
+            store_u16(op16, static_cast<uint16_t>(s.off));
+            op16 += 2;
         } else {
-            *olop++ = 0u;
-            *ohip++ = 0u;
+            store_u16(op16, 0u);
+            op16 += 2;
             uint32_t v = s.off - 65536u;
             farp[0] = static_cast<uint8_t>(v & 0xFFu);
             farp[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
@@ -1193,28 +1192,24 @@ static void serialize_turbo_block(EncScratch& sc, const uint8_t* buf, size_t blo
     uint32_t num_xll  = static_cast<uint32_t>(xllp - sc.xll.data());
     uint32_t num_xml  = static_cast<uint32_t>(xmlp - sc.xml.data());
     uint32_t far_sz   = static_cast<uint32_t>(farp - sc.sub_lits.data());
+    size_t off16_bytes = static_cast<size_t>(num_seqs) * 2u;
 
-    static thread_local std::vector<uint8_t> rl_tmp, rl_oh, rl_xml;
-    uint8_t lmode  = reglut::encode_auto(sc.lits.data(), num_lits, sc.enc_lit, rl_tmp);
-    uint8_t tmode  = reglut::encode_auto(sc.cmds.data(), num_seqs, sc.enc_cmd, rl_tmp);
-    uint8_t ohmode = reglut::encode_auto(sc.off_raw.data() + num_seqs, num_seqs, rl_oh, rl_tmp);
-    uint8_t xmode  = reglut::encode_auto(sc.xml.data(), num_xml, rl_xml, rl_tmp);
+    static thread_local std::vector<uint8_t> rl_tmp;
+    uint8_t lmode = reglut::encode_auto(sc.lits.data(), num_lits, sc.enc_lit, rl_tmp);
+    uint8_t tmode = reglut::encode_auto(sc.cmds.data(), num_seqs, sc.enc_cmd, rl_tmp);
 
     sc.blk.clear();
     sc.blk.push_back(BLK_TURBO);
-    sc.blk.push_back(static_cast<uint8_t>((lmode & 3u) | ((tmode & 3u) << 2) |
-                                          ((ohmode & 3u) << 4) | ((xmode & 3u) << 6)));
+    sc.blk.push_back(static_cast<uint8_t>((lmode & 3u) | ((tmode & 3u) << 2)));
     write_varint(sc.blk, num_seqs);
     write_varint(sc.blk, num_lits);
     write_varint(sc.blk, static_cast<uint32_t>(sc.enc_cmd.size()));
-    write_varint(sc.blk, static_cast<uint32_t>(rl_oh.size()));
     write_varint(sc.blk, num_xll);
     write_varint(sc.blk, num_xml);
-    write_varint(sc.blk, static_cast<uint32_t>(rl_xml.size()));
     write_varint(sc.blk, far_sz);
     size_t hdr_sz = sc.blk.size();
-    size_t comp_sz = hdr_sz + num_xll + far_sz + num_seqs +
-                     rl_oh.size() + rl_xml.size() + sc.enc_cmd.size() + sc.enc_lit.size();
+    size_t comp_sz = hdr_sz + num_xll + num_xml + far_sz + off16_bytes +
+                     sc.enc_cmd.size() + sc.enc_lit.size();
 
     if (comp_sz >= block_size + 1) {
         write_varint(out, static_cast<uint32_t>(block_size));
@@ -1230,13 +1225,12 @@ static void serialize_turbo_block(EncScratch& sc, const uint8_t* buf, size_t blo
     out.resize(out_pos + comp_sz);
     uint8_t* dst_p = out.data() + out_pos;
     std::memcpy(dst_p, sc.blk.data(), hdr_sz); dst_p += hdr_sz;
-    if (num_xll > 0)          { std::memcpy(dst_p, sc.xll.data(), num_xll); dst_p += num_xll; }
-    if (far_sz > 0)           { std::memcpy(dst_p, sc.sub_lits.data(), far_sz); dst_p += far_sz; }
-    if (num_seqs > 0)         { std::memcpy(dst_p, sc.off_raw.data(), num_seqs); dst_p += num_seqs; }
-    if (!rl_oh.empty())       { std::memcpy(dst_p, rl_oh.data(), rl_oh.size()); dst_p += rl_oh.size(); }
-    if (!rl_xml.empty())      { std::memcpy(dst_p, rl_xml.data(), rl_xml.size()); dst_p += rl_xml.size(); }
-    if (!sc.enc_cmd.empty())  { std::memcpy(dst_p, sc.enc_cmd.data(), sc.enc_cmd.size()); dst_p += sc.enc_cmd.size(); }
-    if (!sc.enc_lit.empty())  { std::memcpy(dst_p, sc.enc_lit.data(), sc.enc_lit.size()); }
+    if (num_xll > 0)         { std::memcpy(dst_p, sc.xll.data(), num_xll); dst_p += num_xll; }
+    if (num_xml > 0)         { std::memcpy(dst_p, sc.xml.data(), num_xml); dst_p += num_xml; }
+    if (far_sz > 0)          { std::memcpy(dst_p, sc.sub_lits.data(), far_sz); dst_p += far_sz; }
+    if (off16_bytes > 0)     { std::memcpy(dst_p, sc.off_raw.data(), off16_bytes); dst_p += off16_bytes; }
+    if (!sc.enc_cmd.empty()) { std::memcpy(dst_p, sc.enc_cmd.data(), sc.enc_cmd.size()); dst_p += sc.enc_cmd.size(); }
+    if (!sc.enc_lit.empty()) { std::memcpy(dst_p, sc.enc_lit.data(), sc.enc_lit.size()); }
 }
 
 // ============================================================================
@@ -1954,64 +1948,38 @@ static __attribute__((noinline)) bool execute_turbo_block(
     const uint8_t* p, const uint8_t* blk_end, DecContext& c) {
     if (p >= blk_end) return false;
     uint8_t modes = *p++;
-    uint8_t lmode  = modes & 3u;
-    uint8_t tmode  = (modes >> 2) & 3u;
-    uint8_t ohmode = (modes >> 4) & 3u;
-    uint8_t xmode  = (modes >> 6) & 3u;
+    uint8_t lmode = modes & 3u;
+    uint8_t tmode = (modes >> 2) & 3u;
 
-    uint32_t num_seqs = 0, num_lits = 0, tenc_sz = 0, ohenc_sz = 0;
-    uint32_t num_xll = 0, num_xml = 0, xmlenc_sz = 0, far_sz = 0;
+    uint32_t num_seqs = 0, num_lits = 0, tenc_sz = 0;
+    uint32_t num_xll = 0, num_xml = 0, far_sz = 0;
     if (!read_varint(p, blk_end, num_seqs) || !read_varint(p, blk_end, num_lits) ||
-        !read_varint(p, blk_end, tenc_sz)  || !read_varint(p, blk_end, ohenc_sz) ||
-        !read_varint(p, blk_end, num_xll)  || !read_varint(p, blk_end, num_xml) ||
-        !read_varint(p, blk_end, xmlenc_sz)|| !read_varint(p, blk_end, far_sz)) {
+        !read_varint(p, blk_end, tenc_sz)  || !read_varint(p, blk_end, num_xll) ||
+        !read_varint(p, blk_end, num_xml)  || !read_varint(p, blk_end, far_sz)) {
         return false;
     }
     if (num_lits > block_size || num_seqs > block_size ||
         num_xml > block_size * 5u || num_xll > block_size * 5u) {
         return false;
     }
+    size_t off16_bytes = static_cast<size_t>(num_seqs) * 2u;
     size_t rem_in = static_cast<size_t>(blk_end - p);
-    size_t prefix_sz = static_cast<size_t>(num_xll) + far_sz + num_seqs + ohenc_sz + xmlenc_sz + tenc_sz;
+    size_t prefix_sz = static_cast<size_t>(num_xll) + num_xml + far_sz + off16_bytes + tenc_sz;
     if (prefix_sz > rem_in) return false;
-    if (ohmode == 0 && ohenc_sz != num_seqs) return false;
-    if (xmode == 0 && xmlenc_sz != num_xml) return false;
     if (tmode == 0 && tenc_sz != num_seqs) return false;
 
     const uint8_t* xll_p   = p;
     const uint8_t* xll_end = xll_p + num_xll;
-    const uint8_t* far_p   = xll_end;
+    const uint8_t* xml_p   = xll_end;
+    const uint8_t* xml_end = xml_p + num_xml;
+    const uint8_t* far_p   = xml_end;
     const uint8_t* far_end = far_p + far_sz;
-    const uint8_t* olo_p   = far_end;
-    const uint8_t* ohenc   = olo_p + num_seqs;
-    const uint8_t* xenc    = ohenc + ohenc_sz;
-    const uint8_t* tenc    = xenc + xmlenc_sz;
+    const uint8_t* __restrict off_p = far_end;
+    const uint8_t* tenc    = off_p + off16_bytes;
     const uint8_t* lenc    = tenc + tenc_sz;
 
-    const uint8_t* ohi_p = ohenc;
-    if (ohmode != 0) {
-        if (c.xll_buf.size() < static_cast<size_t>(num_seqs) + 64u) c.xll_buf.resize(static_cast<size_t>(num_seqs) + 64u);
-        if (!reglut::decode_auto(ohmode, ohenc, xenc, c.xll_buf.data(), num_seqs)) return false;
-        ohi_p = c.xll_buf.data();
-    }
-    if (c.off_buf.size() < static_cast<size_t>(num_seqs) * 2u + 64u) {
-        c.off_buf.resize(static_cast<size_t>(num_seqs) * 2u + 64u);
-    }
-    if (num_seqs > 0) reglut::zip_off16(olo_p, ohi_p, c.off_buf.data(), num_seqs);
-    const uint8_t* __restrict off_p = c.off_buf.data();
-
-    const uint8_t* xml_p = xenc;
-    const uint8_t* xml_end = xenc + num_xml;
+    // xml_p is followed by far + off16 (2*num_seqs bytes!) => >= 2*num_seqs safe bytes!
     bool xml_safe_fast = (static_cast<size_t>(blk_end - xml_p) >= static_cast<size_t>(num_seqs));
-    if (xmode != 0) {
-        size_t need_xml = std::max<size_t>(num_xml, num_seqs) + 64u;
-        if (c.xml_buf.size() < need_xml) c.xml_buf.resize(need_xml);
-        if (!reglut::decode_auto(xmode, xenc, tenc, c.xml_buf.data(), num_xml)) return false;
-        c.xml_buf[num_xml] = 0;
-        xml_p = c.xml_buf.data();
-        xml_end = xml_p + num_xml;
-        xml_safe_fast = true;
-    }
 
     const uint8_t* __restrict tp = tenc;
     if (tmode != 0) {

@@ -71,6 +71,10 @@ class VeloNative:
             ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int
         ]
         lib.velo_decompress_mt.restype = ctypes.c_size_t
+        lib.velo_decompress_prefix.argtypes = [
+            ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t
+        ]
+        lib.velo_decompress_prefix.restype = ctypes.c_size_t
 
         lib.velo_stream_create.restype = ctypes.c_void_p
         lib.velo_stream_reset.argtypes = [ctypes.c_void_p]
@@ -109,6 +113,13 @@ class VeloNative:
             raise RuntimeError(f"velo_decompress failed (got={got}, expected={orig.value})")
         return out.raw[:got]
 
+    def decompress_prefix(self, data: bytes, target_bytes: int = 4096) -> bytes:
+        out = ctypes.create_string_buffer(target_bytes)
+        got = self.lib.velo_decompress_prefix(data, len(data), out, target_bytes, target_bytes)
+        if got == ctypes.c_size_t(-1).value:
+            raise RuntimeError("velo_decompress_prefix failed")
+        return out.raw[:got]
+
     def new_stream_decoder(self):
         return _VeloStream(self.lib)
 
@@ -122,17 +133,20 @@ class _VeloStream:
     def reset(self):
         self._lib.velo_stream_reset(self._dec)
 
-    def feed_chunk(self, chunk: bytes) -> tuple[list[bytes], bool]:
+    def feed_chunk(self, chunk: bytes, max_first_out: int = 0) -> tuple[list[bytes], bool]:
         """Feed one network chunk; returns (list_of_decoded_slices, is_done)."""
         parts = []
         consumed = ctypes.c_size_t(0)
         written = ctypes.c_size_t(0)
+        cap = max_first_out if (0 < max_first_out < len(self._out_buf)) else len(self._out_buf)
         st = self._lib.velo_stream_feed(
             self._dec, chunk, len(chunk), ctypes.byref(consumed),
-            self._out_buf, len(self._out_buf), ctypes.byref(written)
+            self._out_buf, cap, ctypes.byref(written)
         )
         if written.value:
             parts.append(self._out_buf.raw[:written.value])
+        if max_first_out > 0 and written.value >= max_first_out:
+            return parts, (st == VeloNative.STREAM_DONE)
         while st == VeloNative.STREAM_OK:
             written.value = 0
             st = self._lib.velo_stream_feed(

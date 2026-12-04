@@ -74,6 +74,16 @@ cd velo && make bench
 python3 ../server/http_bench.py --corpus /tmp/velo-web-corpus
 ```
 
+### Launch the Interactive Live Browser Race (Brotli vs. Velo)
+
+Runs a real HTTP/1.1 server (`Content-Encoding: br` & `Content-Encoding: velo`), compiles the native macOS **VeloBrowser** (`WKWebView` + `libvelo.dylib` + `libbrotlidec.dylib` + native `velo-http://` scheme handler), and opens the real-time animated side-by-side loading race:
+
+```bash
+./scripts/run_demo.sh
+```
+
+You can also open `http://127.0.0.1:8080/demo` in any standard browser while `server/velo_server.py` is running.
+
 ### Run Standalone HTTP/1.1 Reference Server
 
 ```bash
@@ -154,12 +164,14 @@ velo_stream_destroy(sd);
 │   └── Makefile
 ├── server/
 │   ├── native_codecs.py       # Zero-dependency ctypes bindings to libvelo, brotli, zstd, gzip
-│   ├── velo_server.py         # HTTP/1.1 keep-alive content-negotiating reference server
+│   ├── velo_server.py         # HTTP/1.1 keep-alive content-negotiating server + /bundle + /demo + /api/race
+│   ├── demo.html              # Real-time animated side-by-side Brotli vs. Velo race UI
 │   └── http_bench.py          # Real TCP/HTTP streaming & dynamic origin E2E benchmark
-├── browser/chromium/
-│   ├── velo_source_stream.h   # Chromium net::FilterSourceStream header
-│   ├── velo_source_stream.cc  # Incremental Content-Encoding: velo adapter
-│   └── README.md              # Chromium desktop & Android ARM64 integration + profiling guide
+├── browser/
+│   ├── velo_browser/          # Native macOS Velo-enabled browser (WKWebView + libvelo + libbrotlidec)
+│   └── chromium/              # Chromium net::FilterSourceStream adapter & Android ARM64 build guide
+├── scripts/
+│   └── run_demo.sh            # One-command launcher for HTTP server + native VeloBrowser live race
 ├── tools/
 │   └── collect_web_corpus.py  # Stratified origin-disjoint web corpus collector
 └── research/                  # Phase-1 literature survey, deep-dive analyses, and early CSG-0 spike

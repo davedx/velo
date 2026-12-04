@@ -1780,7 +1780,8 @@ bool StreamDecoder::try_parse_header() {
         return false;
     }
     in_pos_ = static_cast<size_t>(q - in_buf_.data());
-    out_hist_.resize(orig_size_);
+    out_hist_.clear();
+    out_hist_.reserve(orig_size_);
     hist_produced_ = 0;
     hist_drained_ = 0;
     if (orig_size_ == 0) {
@@ -1837,6 +1838,9 @@ bool StreamDecoder::try_decode_block_body() {
     const uint8_t* bp = in_buf_.data() + in_pos_;
     const uint8_t* dict_ptr = (dict_id_ > 0) ? dicts_->dicts[dict_id_] : nullptr;
     size_t dict_size = (dict_id_ > 0) ? dicts_->sizes[dict_id_] : 0;
+    if (out_hist_.size() < hist_produced_ + cur_bsz_) {
+        out_hist_.resize(hist_produced_ + cur_bsz_);
+    }
     HuffDecTable hdec;
     bool ok;
     if (is_chunked_) {
@@ -1911,10 +1915,10 @@ StreamStatus StreamDecoder::feed(const uint8_t* in, size_t in_len, size_t* in_co
         } else if (state_ == State::CHUNK_TABLE) {
             if (!try_parse_chunk_table()) break;
         } else if (state_ == State::BLOCK_HDR) {
-            if (out_pos == out_cap && hist_drained_ < hist_produced_) break;
+            if (out_cap > 0 && out_pos == out_cap) break;
             if (!try_parse_block_hdr()) break;
         } else if (state_ == State::BLOCK_BODY) {
-            if (out_pos == out_cap && hist_drained_ < hist_produced_) break;
+            if (out_cap > 0 && out_pos == out_cap) break;
             if (!try_decode_block_body()) break;
             drain();
         } else if (state_ == State::CRC_TAIL) {

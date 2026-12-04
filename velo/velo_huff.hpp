@@ -550,51 +550,56 @@ static inline bool decode_strided_tail_msb(const uint8_t* p, const uint8_t* pe, 
 }
 
 #if VELO_HUFF_X86
-// x86_64 has 16 GP registers (vs 31 on ARM64), so running 8 simultaneous bitstreams
-// spills heavily to the stack. Splitting into two L1-tiled 4-way interleaved passes
-// keeps all 4 bitbuffers + 4 offsets + LUT + out in GP registers (zero spills!) and
-// packs 4 symbols per 32-bit store, while remaining 100% bitstream-identical to VL08.
-static inline void huff4_half_x86(
+// x86_64 has 16 GP registers (vs 31 on ARM64). Keeping each 4-stream half in a
+// dedicated `noinline` function prevents the register allocator from spilling across
+// all 8 streams, decodes 5 symbols per 64-bit refill (5*10 + 7 = 57 <= 64 bits),
+// and emits ONE 32-bit store per 4 symbols (avoiding 4-byte store-buffer saturation).
+// 100% bitstream-identical to VL08.
+static __attribute__((noinline)) void huff4_5sym_x86(
     const uint16_t* __restrict lut, size_t iters,
-    const uint8_t* __restrict p0, const uint8_t* __restrict p1,
-    const uint8_t* __restrict p2, const uint8_t* __restrict p3,
-    uint64_t& bo0, uint64_t& bo1, uint64_t& bo2, uint64_t& bo3,
-    uint8_t* __restrict out) {
-    uint64_t o0 = bo0, o1 = bo1, o2 = bo2, o3 = bo3;
+    const uint8_t* p0, const uint8_t* p1,
+    const uint8_t* p2, const uint8_t* p3,
+    uint64_t* bo, uint8_t* __restrict out) {
+    uint64_t o0 = bo[0], o1 = bo[1], o2 = bo[2], o3 = bo[3];
     for (size_t k = 0; k < iters; ++k) {
         uint64_t b0 = load_be64(p0 + (o0 >> 3)) << (o0 & 7);
         uint64_t b1 = load_be64(p1 + (o1 >> 3)) << (o1 & 7);
         uint64_t b2 = load_be64(p2 + (o2 >> 3)) << (o2 & 7);
         uint64_t b3 = load_be64(p3 + (o3 >> 3)) << (o3 & 7);
 
-        for (int u = 0; u < 4; ++u) {
-            uint32_t e0 = lut[b0 >> HUFF_SHIFT_10]; uint32_t l0 = e0 >> 8; b0 <<= l0; o0 += l0;
-            uint32_t e1 = lut[b1 >> HUFF_SHIFT_10]; uint32_t l1 = e1 >> 8; b1 <<= l1; o1 += l1;
-            uint32_t e2 = lut[b2 >> HUFF_SHIFT_10]; uint32_t l2 = e2 >> 8; b2 <<= l2; o2 += l2;
-            uint32_t e3 = lut[b3 >> HUFF_SHIFT_10]; uint32_t l3 = e3 >> 8; b3 <<= l3; o3 += l3;
-            out[0] = static_cast<uint8_t>(e0);
-            out[1] = static_cast<uint8_t>(e1);
-            out[2] = static_cast<uint8_t>(e2);
-            out[3] = static_cast<uint8_t>(e3);
-            out += 8;
-        }
+        #define VELO_H4_STEP(off) do { \
+            uint32_t e0 = lut[b0 >> HUFF_SHIFT_10]; uint32_t l0 = e0 >> 8; b0 <<= l0; o0 += l0; \
+            uint32_t e1 = lut[b1 >> HUFF_SHIFT_10]; uint32_t l1 = e1 >> 8; b1 <<= l1; o1 += l1; \
+            uint32_t e2 = lut[b2 >> HUFF_SHIFT_10]; uint32_t l2 = e2 >> 8; b2 <<= l2; o2 += l2; \
+            uint32_t e3 = lut[b3 >> HUFF_SHIFT_10]; uint32_t l3 = e3 >> 8; b3 <<= l3; o3 += l3; \
+            uint32_t pk = (e0 & 0xFFu) | ((e1 & 0xFFu) << 8) | ((e2 & 0xFFu) << 16) | ((e3 & 0xFFu) << 24); \
+            store_u32(out + (off), pk); \
+        } while (0)
+
+        VELO_H4_STEP(0);
+        VELO_H4_STEP(8);
+        VELO_H4_STEP(16);
+        VELO_H4_STEP(24);
+        VELO_H4_STEP(32);
+        #undef VELO_H4_STEP
+        out += 40;
     }
-    bo0 = o0; bo1 = o1; bo2 = o2; bo3 = o3;
+    bo[0] = o0; bo[1] = o1; bo[2] = o2; bo[3] = o3;
 }
 
-static __attribute__((noinline)) void huff8_interleaved_kernel(
+static inline void huff8_interleaved_kernel_x86(
     const uint16_t* __restrict lut, size_t iters,
     const uint8_t* __restrict p0, const uint8_t* __restrict p1,
     const uint8_t* __restrict p2, const uint8_t* __restrict p3,
     const uint8_t* __restrict p4, const uint8_t* __restrict p5,
     const uint8_t* __restrict p6, const uint8_t* __restrict p7,
     uint64_t bo[8], uint8_t* __restrict out) {
-    // Tile at 128 iters (4 KiB output) so both halves stay 100% resident in L1d cache!
+    // Tile at 256 iters (10 KiB output) so both passes stay hot in L1d cache!
     while (iters > 0) {
-        size_t tile = (iters > 128) ? 128 : iters;
-        huff4_half_x86(lut, tile, p0, p1, p2, p3, bo[0], bo[1], bo[2], bo[3], out);
-        huff4_half_x86(lut, tile, p4, p5, p6, p7, bo[4], bo[5], bo[6], bo[7], out + 4);
-        out += tile << 5;
+        size_t tile = (iters > 256) ? 256 : iters;
+        huff4_5sym_x86(lut, tile, p0, p1, p2, p3, bo, out);
+        huff4_5sym_x86(lut, tile, p4, p5, p6, p7, bo + 4, out + 4);
+        out += tile * 40;
         iters -= tile;
     }
 }
@@ -693,6 +698,23 @@ inline bool decode_stream(StreamMode mode, const uint8_t*& src, const uint8_t* s
     const uint8_t* safe_buf = (total_sz >= 8) ? (pe[7] - 8) : p[0];
 
     for (;;) {
+#if VELO_HUFF_X86
+        if (done + 40 > n) break;
+        size_t iters = (n - done) / 40;
+        for (int k = 0; k < 8; ++k) {
+            const uint8_t* pk = p[k] + (bo[k] >> 3);
+            uint64_t stream_bits = static_cast<uint64_t>(sz[k]) * 8;
+            if (pk > safe_buf || bo[k] + 50 > stream_bits) { iters = 0; break; }
+            uint64_t avail_stream = stream_bits - bo[k];
+            uint64_t avail_buf = static_cast<uint64_t>(safe_buf - pk) * 8 + 50;
+            size_t rk = static_cast<size_t>(std::min(avail_stream, avail_buf) / 50);
+            if (rk < iters) iters = rk;
+        }
+        if (iters == 0) break;
+        huff8_interleaved_kernel_x86(dec.lut, iters, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+                                     bo, dst + done);
+        done += iters * 40;
+#else
         if (done + 32 > n) break;
         size_t iters = (n - done) >> 5;
         for (int k = 0; k < 8; ++k) {
@@ -707,6 +729,7 @@ inline bool decode_stream(StreamMode mode, const uint8_t*& src, const uint8_t* s
         huff8_interleaved_kernel(dec.lut, iters, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
                                  bo, dst + done);
         done += iters << 5;
+#endif
     }
 
     for (int k = 0; k < 8; ++k) {

@@ -182,16 +182,17 @@ int main(int argc, char** argv) {
     std::vector<BenchResult> results;
     velo::DecContext vctx;
 
-    auto bench_velo = [&](int lvl, int dict_id, bool chunked, int mt_threads, const std::string& label) {
+    auto bench_velo = [&](int lvl, int dict_id, bool chunked, int mt_threads, bool turbo, const std::string& label) {
         return run_codec(
             label, items,
-            [lvl, dict_id, chunked](const std::vector<uint8_t>& in) {
+            [lvl, dict_id, chunked, turbo](const std::vector<uint8_t>& in) {
                 std::vector<uint8_t> out;
                 velo::CompressOptions opts;
                 opts.level = lvl;
                 opts.dict_id = dict_id;
                 opts.with_checksum = false;
                 opts.independent_chunks = chunked;
+                opts.turbo = turbo;
                 velo::compress_ex(in.data(), in.size(), out, opts);
                 return out;
             },
@@ -206,13 +207,17 @@ int main(int argc, char** argv) {
             });
     };
 
-    results.push_back(bench_velo(1,  0, false, 1, "velo -L1"));
-    results.push_back(bench_velo(5,  0, false, 1, "velo -L5"));
-    results.push_back(bench_velo(9,  0, false, 1, "velo -L9"));
-    results.push_back(bench_velo(9, -1, false, 1, "velo -L9 (dict)"));
-    results.push_back(bench_velo(9,  0, true,  1, "velo -L9 (chk1)"));
-    results.push_back(bench_velo(9,  0, true,  4, "velo -L9 (MT4)"));
-    results.push_back(bench_velo(9,  0, true,  8, "velo -L9 (MT8)"));
+    results.push_back(bench_velo(5,  0, false, 1, true,  "velo -T5 (turbo)"));
+    results.push_back(bench_velo(9,  0, false, 1, true,  "velo -T9 (turbo)"));
+    results.push_back(bench_velo(9, -1, false, 1, true,  "velo -T9 (dict)"));
+    results.push_back(bench_velo(9,  0, true,  4, true,  "velo -T9 (MT4)"));
+    results.push_back(bench_velo(1,  0, false, 1, false, "velo -L1"));
+    results.push_back(bench_velo(5,  0, false, 1, false, "velo -L5"));
+    results.push_back(bench_velo(9,  0, false, 1, false, "velo -L9"));
+    results.push_back(bench_velo(9, -1, false, 1, false, "velo -L9 (dict)"));
+    results.push_back(bench_velo(9,  0, true,  1, false, "velo -L9 (chk1)"));
+    results.push_back(bench_velo(9,  0, true,  4, false, "velo -L9 (MT4)"));
+    results.push_back(bench_velo(9,  0, true,  8, false, "velo -L9 (MT8)"));
 
     auto bench_brotli = [&](int q) {
         return run_codec(
@@ -306,6 +311,30 @@ int main(int argc, char** argv) {
     libdeflate_free_decompressor(ddec);
 
     results.push_back(run_codec(
+        "lz4 -1", items,
+        [](const std::vector<uint8_t>& in) {
+            int bound = LZ4_compressBound(static_cast<int>(in.size()));
+            std::vector<uint8_t> out(static_cast<size_t>(bound));
+            int sz = LZ4_compress_default(reinterpret_cast<const char*>(in.data()),
+                                          reinterpret_cast<char*>(out.data()),
+                                          static_cast<int>(in.size()), bound);
+            out.resize(static_cast<size_t>(sz));
+            return out;
+        },
+        [](const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+            return static_cast<size_t>(LZ4_decompress_safe(
+                reinterpret_cast<const char*>(in.data()),
+                reinterpret_cast<char*>(out.data()),
+                static_cast<int>(in.size()), static_cast<int>(out.size())));
+        },
+        [](const std::vector<uint8_t>& in, uint8_t* dst, size_t dst_cap) {
+            return static_cast<size_t>(LZ4_decompress_safe_partial(
+                reinterpret_cast<const char*>(in.data()),
+                reinterpret_cast<char*>(dst),
+                static_cast<int>(in.size()), static_cast<int>(dst_cap), static_cast<int>(dst_cap)));
+        }));
+
+    results.push_back(run_codec(
         "lz4-hc -9", items,
         [](const std::vector<uint8_t>& in) {
             int bound = LZ4_compressBound(static_cast<int>(in.size()));
@@ -313,6 +342,30 @@ int main(int argc, char** argv) {
             int sz = LZ4_compress_HC(reinterpret_cast<const char*>(in.data()),
                                      reinterpret_cast<char*>(out.data()),
                                      static_cast<int>(in.size()), bound, 9);
+            out.resize(static_cast<size_t>(sz));
+            return out;
+        },
+        [](const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+            return static_cast<size_t>(LZ4_decompress_safe(
+                reinterpret_cast<const char*>(in.data()),
+                reinterpret_cast<char*>(out.data()),
+                static_cast<int>(in.size()), static_cast<int>(out.size())));
+        },
+        [](const std::vector<uint8_t>& in, uint8_t* dst, size_t dst_cap) {
+            return static_cast<size_t>(LZ4_decompress_safe_partial(
+                reinterpret_cast<const char*>(in.data()),
+                reinterpret_cast<char*>(dst),
+                static_cast<int>(in.size()), static_cast<int>(dst_cap), static_cast<int>(dst_cap)));
+        }));
+
+    results.push_back(run_codec(
+        "lz4-hc -12", items,
+        [](const std::vector<uint8_t>& in) {
+            int bound = LZ4_compressBound(static_cast<int>(in.size()));
+            std::vector<uint8_t> out(static_cast<size_t>(bound));
+            int sz = LZ4_compress_HC(reinterpret_cast<const char*>(in.data()),
+                                     reinterpret_cast<char*>(out.data()),
+                                     static_cast<int>(in.size()), bound, 12);
             out.resize(static_cast<size_t>(sz));
             return out;
         },

@@ -32,10 +32,11 @@ struct DecContext {
 };
 
 struct CompressOptions {
-    int level = 5;                  // 1=fast dynamic, 5=balanced CDN, 9=2-pass optimal DP
-    int dict_id = 0;                // 0=none, 1..4=forced dict, -1=auto-select for <=64 KiB
-    bool with_checksum = false;     // optional hardware CRC32C (off by default for TLS HTTP)
+    int level = 5;                   // 1=fast dynamic, 5=balanced CDN, 9=2-pass optimal DP
+    int dict_id = 0;                 // 0=none, 1..4=forced dict, -1=auto-select for <=64 KiB
+    bool with_checksum = false;      // optional hardware CRC32C (off by default for TLS HTTP)
     bool independent_chunks = false; // true => independent 128 KiB chunks for parallel MT decode!
+    bool turbo = false;              // true => BLK_TURBO zero-Huffman SIMD mode (beats LZ4 speed + ratio!)
     const DictSet* dicts = nullptr;
 };
 

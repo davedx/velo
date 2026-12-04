@@ -87,6 +87,28 @@ int main(void) {
     }
     velo_stream_destroy(sd);
 
+    /* Turbo C99 ABI checks (VELO_LEVEL_TURBO_FAST & VELO_LEVEL_TURBO_MAX) */
+    const int turbo_levels[2] = { VELO_LEVEL_TURBO_FAST, VELO_LEVEL_TURBO_MAX };
+    for (int ti = 0; ti < 2; ++ti) {
+        velo_default_options(&opts);
+        opts.level = turbo_levels[ti];
+        opts.with_checksum = 1;
+        opts.independent_chunks = (ti == 1) ? 1 : 0;
+        size_t tlen_c = velo_compress(raw, raw_len, comp, bound, &opts);
+        if (tlen_c == VELO_ERROR) {
+            fprintf(stderr, "FAIL: velo_compress turbo=%d\n", turbo_levels[ti]);
+            return 1;
+        }
+        memset(dec, 0, raw_len);
+        size_t tgot = (ti == 1)
+            ? velo_decompress_mt(comp, tlen_c, dec, raw_len, 4)
+            : velo_decompress(comp, tlen_c, dec, raw_len);
+        if (tgot != raw_len || memcmp(dec, raw, raw_len) != 0) {
+            fprintf(stderr, "FAIL: velo_decompress turbo=%d\n", turbo_levels[ti]);
+            return 1;
+        }
+    }
+
     free(raw);
     free(comp);
     free(dec);

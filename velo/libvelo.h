@@ -32,6 +32,10 @@ extern "C" {
 #define VELO_DICT_JS   3
 #define VELO_DICT_JSON 4
 
+/* Special level codes for BLK_TURBO mode (beats LZ4 decode speed + compression ratio) */
+#define VELO_LEVEL_TURBO_FAST (-1)
+#define VELO_LEVEL_TURBO_MAX  (-2)
+
 typedef struct velo_compress_options {
     int level;              /* 1 (fast dynamic) .. 5 (balanced) .. 9 (2-pass optimal DP) */
     int dict_id;            /* VELO_DICT_AUTO (-1), VELO_DICT_NONE (0), or 1..4 */

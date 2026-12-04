@@ -800,6 +800,15 @@
     };
     activeES.onerror = () => {
       if (activeES) { activeES.close(); activeES = null; }
+      if (!state.brotli.done || !state.velo.done) {
+        ['brotli', 'velo'].forEach(side => {
+          if (!state[side].done) {
+            document.getElementById('card-' + side).classList.remove('running');
+            document.getElementById('pill-' + side).textContent = 'DISCONNECTED';
+          }
+        });
+        document.getElementById('verifyBadge').textContent = 'Server unreachable — start server/velo_server.py';
+      }
       runBtn.disabled = false;
     };
   }

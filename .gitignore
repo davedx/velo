@@ -1,0 +1,20 @@
+# Build outputs
+build/
+**/build/
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+
+# Python
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp

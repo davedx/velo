@@ -1,6 +1,6 @@
 # Velo (`VL08`)
 
-**High-velocity lossless compression engineered for the modern web and ARM64 consumer/mobile devices.**
+**High-velocity lossless compression engineered for the modern web, ARM64 (NEON), and x86_64 (AVX2 + BMI2 + SSE4.2) — beating Brotli by 2.5×–48× in Standard mode and beating LZ4-HC on both speed and compression ratio in Turbo mode.**
 
 ![Velo vs. Brotli live HTTP/1.1 end-to-end transfer and decompression race](docs/velo-vs-brotli-demo.png)
 
@@ -10,26 +10,27 @@
 
 ## What Is Velo?
 
-Every time you open a web page or mobile app, your device downloads compressed HTML, CSS, JavaScript, and JSON—usually encoded with **gzip** or **Brotli**—and has to decompress every byte on the CPU before the browser can parse or render anything.
+Every time you open a web page, call a JSON API, or read a compressed cache block, your CPU has to decompress every byte before anything can parse or render. Traditional web codecs like **Brotli** prioritize wire size at the expense of a complex, strictly sequential bit-level decoder, while ultra-fast codecs like **LZ4** trade away compression ratio (64 KiB window) and hit a 6-cycle serial token-to-pointer dependency wall in their inner loop.
 
-Brotli was designed a decade ago to squeeze out maximum compression ratio on slow networks, at the cost of a complex, strictly sequential bit-level decoder. On modern Wi-Fi 6, 5G, and fiber networks—especially on smartphones running on battery—**decompression CPU speed and time-to-first-decoded-bytes are now a major bottleneck**, not just wire size.
+**Velo** is a clean-slate lossless compression algorithm and zero-dependency C99/C++20 library (`libvelo`) with native **ARM64 NEON** and **x86_64 AVX2/BMI2/SSE4.2** SIMD backends and **two seamless modes inside a single `VL08` wire format**:
 
-**Velo** is a clean-slate lossless compression algorithm and C99/C++20 library built specifically for modern web assets on ARM64 hardware:
-
-- **3×–9× faster decompression than Brotli** (2,191 MiB/s single-threaded; up to 5,627 MiB/s across cores on large JS/CSS/HTML bundles).
-- **40×+ faster time-to-first-4KiB** (~8 µs vs. ~350–405 µs for Brotli), because large files open with an 8 KiB fast-start block so browsers can begin parsing immediately.
-- **Comparable compression ratio to Brotli `-q4` and Zstd `-9`** (`16.81%–16.85%` on real web assets vs. Brotli `-q4`'s `17.18%` and Zstd `-9`'s `16.28%`).
-- **60%–89% less decode CPU time**, directly translating into lower battery drain and cooler smartphones.
-- **True incremental HTTP streaming & optional multi-core parallel decode** in a clean, dependency-free C99 ABI (`libvelo`).
+1. **Standard Mode (`-L1` / `-L5` / `-L9`) — Web & HTTP Delivery (vs. Brotli / Zstd)**:
+   - **2.5×–7.4× faster decompression than Brotli** across ARM64 (`2,191 MiB/s` 1T; up to `5,627 MiB/s` MT8 on large bundles) and bare-metal x86_64 Zen 5 (`2,186 MiB/s` 1T; up to `4,364 MiB/s` MT4).
+   - **37×–48× faster time-to-first-4KiB** (`7–8 µs` vs. `259–405 µs` for Brotli), because large files open with an 8 KiB fast-start block.
+   - **Brotli `-q4` / Zstd `-9` class compression ratio** (`16.81%–16.99%` on held-out web assets) with **60%–89% less decode CPU**.
+2. **Turbo Mode (`-T5` / `-T9` / `BLK_TURBO`) — Extreme Decode Speed (Beats LZ4-HC on Both Speed & Ratio)**:
+   - **Faster single-threaded decode than every LZ4 level (`lz4 -1`, `lz4-hc -9`, `lz4-hc -12`)** on both ARM64 (`4,954 MiB/s` vs. `4,078 MiB/s`, **+21.5%**) and bare-metal x86_64 Zen 5 (`5,574 MiB/s` vs. `5,021 MiB/s`, **+11.0%**; up to **7,600 MiB/s** MT4 and **19.4 GiB/s** 1T on JSON).
+   - **Strictly smaller compressed output than `lz4-hc -12`** (`22.91%` vs. `23.94%` on ARM64; `23.08%` vs. `23.93%` on x86_64) thanks to a 4 MiB sliding window and decode-cost-aware optimal DP.
+   - **Sub-microsecond 1st-4KiB latency** (`0.53–0.90 µs`) and **100% compatible** with the same `velo_decompress()`, `velo_decompress_mt()`, `velo_stream_feed()`, dictionaries, and hardware CRC32C APIs.
 
 ---
 
 ## Who Is It For?
 
-- **Browser & Web-Engine Engineers** experimenting with next-generation `Content-Encoding` schemes (`Content-Encoding: velo`) to cut First Contentful Paint (FCP) and main-thread/network-process decode CPU on mobile ARM64 devices.
-- **CDN, Reverse Proxy & Edge Platform Teams** looking for a precompressed static-asset format (and fast dynamic `-L1`/`-L5` origin encoder) that delivers faster page loads on 5G/Wi-Fi than Brotli with minimal ratio trade-off.
+- **Browser & Web-Engine Engineers** experimenting with next-generation `Content-Encoding` schemes (`Content-Encoding: velo`) to cut First Contentful Paint (FCP) and decode CPU on mobile ARM64 and desktop x86_64 devices.
+- **CDN, Reverse Proxy & Edge Platform Teams** looking for a precompressed static-asset format (`-L9`) and fast dynamic origin encoder (`-L1` at `410–499 MiB/s`, `-L5` at `137–147 MiB/s`) that delivers faster page loads on 5G/Wi-Fi than Brotli.
 - **Mobile App & Embedded WebView Developers (iOS / Android / macOS)** shipping custom transport layers, in-app asset bundles, OTA JS/JSON updates, or hybrid `WKWebView` apps where both server and client are under your control—so you can adopt Velo **today** without waiting for browser standardization.
-- **High-Throughput API & Asset Pipeline Teams** transferring large JSON payloads, client bundles, or static web packages where decode latency and CPU cost matter.
+- **Database, Cache, IPC & High-Throughput Pipeline Teams** currently using **LZ4 / LZ4-HC** where **Velo Turbo (`-T5` / `-T9`)** delivers **11%–26% faster decompression** *and* **smaller payloads** (including up to **19.4 GiB/s** single-core JSON decode) through a drop-in C99 API.
 
 ---
 
@@ -47,6 +48,10 @@ This repository includes a complete, **zero-mock end-to-end test** consisting of
   ```bash
   # macOS (Homebrew)
   brew install gcc pkg-config brotli zstd lz4 libdeflate python3
+
+  # Ubuntu / Debian (x86_64 or ARM64 Linux)
+  sudo apt-get install -y g++ gcc make pkg-config python3 \
+    libbrotli-dev libzstd-dev liblz4-dev libdeflate-dev
   ```
 - **Held-out modern web corpus** (collected once into `/tmp/velo-web-corpus` so raw third-party web pages stay outside the repo):
   ```bash
@@ -66,8 +71,8 @@ Click **Start Live Race** to watch both progress bars and live MiB/s sparklines 
 ### Option B: Run in Any Browser (Chrome / Safari / Firefox / Linux)
 
 ```bash
-# 1. Build libvelo shared library
-make -C velo build/libvelo.dylib
+# 1. Build libvelo shared library (libvelo.dylib on macOS, libvelo.so on Linux)
+make -C velo all
 
 # 2. Start the HTTP/1.1 server (serves both Brotli and Velo)
 python3 server/velo_server.py --corpus /tmp/velo-web-corpus --port 8080
@@ -218,15 +223,17 @@ See [`VELO_REPORT.md`](VELO_REPORT.md) for the full benchmark tables, per-resour
 ## Architecture Highlights
 
 - **`HUFF8` — 8-Way Round-Robin Interleaved 10-Bit Canonical MSB Huffman** ([`velo/velo_huff.hpp`](velo/velo_huff.hpp)):
-  Breaks serial bit-reader dependencies across 8 interleaved streams (`1,949 MiB/s` standalone), keeps all 8 streams balanced to ±1% with a single output pointer, and builds a 2 KiB L1-resident LUT via ARM64 NEON `vst1q_u16` in **0.44 µs**.
-- **Branchless ARM64 NEON LZ Execution Engine** ([`velo/velo.cpp`](velo/velo.cpp)):
-  Compact 8-bit `CMD` token (`off_mode:2 | ll:2 | ml:4`) + byte-aligned `OFF_RAW` + Huffman-coded `LIT`/`CMD`/`XLL`/`XML` streams. Repeat offsets (`r0`, `r1`) and extra lengths resolve branchlessly in GP registers; distance-tiered NEON copy kernels (`wild_copy32`, `wild_copy16`, `vqtbl1q_u8` tile-shuffle) eliminate partial-overlap store-forwarding stalls. Optional NEON `vaddq_u8` sub-literal delta mode activates automatically per block when beneficial.
+  Breaks serial bit-reader dependencies across 8 interleaved streams (`1,949 MiB/s` standalone on ARM64; AVX2/BMI2 `shlx`/`tzcnt` dual-4-way unrolled decode with `store_u32` on x86_64), keeps all 8 streams balanced to ±1% with a single output pointer, and builds a 2 KiB L1-resident LUT via NEON `vst1q_u16` / AVX2 `_mm256_storeu_si256` in **~0.44 µs**.
+- **Branchless ARM64 NEON & x86_64 AVX2/SSSE3 LZ Execution Engine** ([`velo/velo.cpp`](velo/velo.cpp)):
+  Compact 8-bit `CMD` token (`off_mode:2 | ll:2 | ml:4`) + byte-aligned `OFF_RAW` + Huffman-coded `LIT`/`CMD`/`XLL`/`XML` streams. Repeat offsets (`r0`, `r1`) and extra lengths resolve branchlessly (ARM64 GP masks / x86_64 `cmove`); distance-tiered SIMD copy kernels (`wild_copy32` NEON `ldp`/`stp` & AVX2 `vmovdqu`, `wild_copy16`, and `vqtbl1q_u8` / `pshufb` overlap tile-shuffle) eliminate store-forwarding stalls. Optional SIMD sub-literal delta mode (`BLK_LZ_SUB`) activates automatically per block when beneficial.
+- **Branchless Split-Record `BLK_TURBO` Engine (`-T5` / `-T9`)** ([`velo/velo.cpp`](velo/velo.cpp)):
+  Replaces LZ4's serial interleaved token-literal-offset chain (`ip += 1 + ll + 2`) with a **constant 3-byte stride sequence stream** (`[xll][xml][far][seqs][lits]`), **100% branchless extra match length (`xml`) decoding**, a **4 MiB sliding window** (`off == 0` 3-byte `u24` escape), and **decode-cost-aware optimal DP** (`TURBO_SEQ_PEN = 30`), cutting sequence count by ~28% vs. `lz4-hc -12` while beating every LZ4 level on both decode throughput and compression ratio.
 - **2-Pass Exact-Entropy Decode-Cost-Aware Optimal DP (`-L9`)**:
   Pass 1 caches hash-chain candidates; empirical `LIT`/`CMD` Huffman bit costs are built from Pass 1; Pass 2 sweeps cached candidates minimizing `exact_bits + λ · decode_work`.
-- **8 KiB Fast-Start Block + Independent-Chunk Multi-Core Framing**:
-  Files > 32 KiB open with an 8 KiB first block so browsers can parse HTML/CSS/JS within ~8 µs. Enabling `independent_chunks` writes a chunk index table (`FLAG_CHUNKED = 0x10`) allowing lock-free parallel decode across up to 8 cores (`velo_decompress_mt`).
-- **True Incremental `StreamDecoder`**:
-  Handles arbitrary network input/output chunk sizes (down to 1 byte at a time) with lazy block-by-block buffer allocation, `256 MiB` frame OOM protection, and malformed-block rejection.
+- **Fast-Start Streaming Blocks + Independent-Chunk Multi-Core Framing**:
+  Files open with an 8 KiB (Standard) or 4 KiB (Turbo) first block for instant Time-to-First-4KiB. Enabling `independent_chunks` writes a chunk index table (`FLAG_CHUNKED = 0x10`) allowing lock-free parallel decode across up to 8 cores (`velo_decompress_mt`).
+- **Cross-Architecture Hardware CRC32C & Incremental `StreamDecoder`**:
+  Bit-identical Castagnoli CRC32C (`0x82F63B78`) using ARMv8 `__crc32cd` and x86_64 SSE4.2 `_mm_crc32_u64` (plus software fallback). `StreamDecoder` handles arbitrary network input/output chunk sizes (down to 1 byte at a time) with `256 MiB` OOM protection and malformed-block hardening.
 - **4 × 16 KiB Typed Static Web Dictionaries** ([`velo/velo_web_dicts.hpp`](velo/velo_web_dicts.hpp)):
   Trained strictly on the disjoint train split (`HTML`, `CSS`, `JS`, `JSON`) via [`velo/train_dicts.cpp`](velo/train_dicts.cpp).
 
@@ -278,11 +285,13 @@ make all test
 ├── RESEARCH.md                  # Phase-1 research program and empirical discipline
 ├── docs/
 │   └── velo-vs-brotli-demo.png  # Full-page screenshot of live HTTP/1.1 race
+├── .github/workflows/
+│   └── x86-bench.yml            # Bare-metal x86_64 (AVX2/BMI2/SSE4.2) CI test & benchmark workflow
 ├── velo/
-│   ├── velo.hpp / velo.cpp      # Core C++20/ARM64 NEON codec, 2-pass DP, MT pool, StreamDecoder
-│   ├── velo_huff.hpp            # 8-way interleaved 10-bit canonical MSB Huffman (HUFF8)
+│   ├── velo.hpp / velo.cpp      # Core C++20 codec (ARM64 NEON + x86_64 AVX2/BMI2, Standard + BLK_TURBO, MT, StreamDecoder)
+│   ├── velo_huff.hpp            # 8-way interleaved 10-bit canonical MSB Huffman (HUFF8, NEON + AVX2/BMI2)
 │   ├── velo_web_dicts.hpp       # 4 x 16 KiB static web dictionaries (trained on train split)
-│   ├── libvelo.h / libvelo.cpp  # Clean C99 ABI wrapper (builds libvelo.dylib & libvelo.a)
+│   ├── libvelo.h / libvelo.cpp  # Clean C99 ABI wrapper (builds libvelo.dylib/.so & libvelo.a)
 │   ├── train_dicts.cpp          # Corpus dictionary trainer
 │   ├── test_velo.cpp            # ASan/UBSan roundtrip + streaming + adversarial fuzz suite
 │   ├── test_capi.c              # Pure C99 ABI test

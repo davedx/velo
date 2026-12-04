@@ -2,13 +2,168 @@
 
 **High-velocity lossless compression engineered for the modern web and ARM64 consumer/mobile devices.**
 
-Velo is a clean-slate C++20/ARM64 NEON lossless compression codec with a C99 shared/static library (`libvelo`), incremental HTTP streaming decoder, independent-chunk multi-core parallel decompression, HTTP/1.1 reference server, and Chromium `net::FilterSourceStream` integration kit.
+![Velo vs. Brotli live HTTP/1.1 end-to-end transfer and decompression race](docs/velo-vs-brotli-demo.png)
 
-On a stratified, origin-disjoint **82-file, 12.74 MiB held-out modern web corpus** (HTML, CSS, JS, JSON) measured on Apple M1 Pro (ARM64), Velo v0.8 beats Brotli by **2.7×–48×** across decode throughput, small-file latency, streaming time-to-first-4KiB, multi-core bundle decode, and HTTP/1.1 end-to-end streaming — while matching or beating Brotli `-q4` compression ratio.
+> **What you are seeing above:** A live, real-time HTTP/1.1 race between **Brotli (`Content-Encoding: br`, `-q9`)** and **Velo (`Content-Encoding: velo`, `-L9` MT-4)** transferring **254.76 MiB** of real modern web assets (20× a 12.74 MiB held-out HTML/CSS/JS/JSON corpus) over local TCP sockets and decoding natively with `libbrotlidec` and `libvelo` on Apple M1 Pro (ARM64). Velo finishes **3.25× faster end-to-end** (`210.9 ms` vs. `685.5 ms`), decodes **9.39× faster** (`4,652 MiB/s` vs. `495 MiB/s`), delivers the first 4 KiB **21.4× sooner**, saves **89.4% decode CPU**, and passes **100% SHA-256 byte-exact verification**.
 
 ---
 
-## Headline Benchmarks (Held-Out Web Corpus, Apple M1 Pro ARM64)
+## What Is Velo?
+
+Every time you open a web page or mobile app, your device downloads compressed HTML, CSS, JavaScript, and JSON—usually encoded with **gzip** or **Brotli**—and has to decompress every byte on the CPU before the browser can parse or render anything.
+
+Brotli was designed a decade ago to squeeze out maximum compression ratio on slow networks, at the cost of a complex, strictly sequential bit-level decoder. On modern Wi-Fi 6, 5G, and fiber networks—especially on smartphones running on battery—**decompression CPU speed and time-to-first-decoded-bytes are now a major bottleneck**, not just wire size.
+
+**Velo** is a clean-slate lossless compression algorithm and C99/C++20 library built specifically for modern web assets on ARM64 hardware:
+
+- **3×–9× faster decompression than Brotli** (2,191 MiB/s single-threaded; up to 5,627 MiB/s across cores on large JS/CSS/HTML bundles).
+- **40×+ faster time-to-first-4KiB** (~8 µs vs. ~350–405 µs for Brotli), because large files open with an 8 KiB fast-start block so browsers can begin parsing immediately.
+- **Comparable compression ratio to Brotli `-q4` and Zstd `-9`** (`16.81%–16.85%` on real web assets vs. Brotli `-q4`'s `17.18%` and Zstd `-9`'s `16.28%`).
+- **60%–89% less decode CPU time**, directly translating into lower battery drain and cooler smartphones.
+- **True incremental HTTP streaming & optional multi-core parallel decode** in a clean, dependency-free C99 ABI (`libvelo`).
+
+---
+
+## Who Is It For?
+
+- **Browser & Web-Engine Engineers** experimenting with next-generation `Content-Encoding` schemes (`Content-Encoding: velo`) to cut First Contentful Paint (FCP) and main-thread/network-process decode CPU on mobile ARM64 devices.
+- **CDN, Reverse Proxy & Edge Platform Teams** looking for a precompressed static-asset format (and fast dynamic `-L1`/`-L5` origin encoder) that delivers faster page loads on 5G/Wi-Fi than Brotli with minimal ratio trade-off.
+- **Mobile App & Embedded WebView Developers (iOS / Android / macOS)** shipping custom transport layers, in-app asset bundles, OTA JS/JSON updates, or hybrid `WKWebView` apps where both server and client are under your control—so you can adopt Velo **today** without waiting for browser standardization.
+- **High-Throughput API & Asset Pipeline Teams** transferring large JSON payloads, client bundles, or static web packages where decode latency and CPU cost matter.
+
+---
+
+## Running the Live End-to-End Browser Test
+
+This repository includes a complete, **zero-mock end-to-end test** consisting of:
+1. A real HTTP/1.1 server ([`server/velo_server.py`](server/velo_server.py)) serving both `Content-Encoding: br` and `Content-Encoding: velo`.
+2. A **native macOS Velo-enabled browser** ([`browser/velo_browser/VeloBrowser.swift`](browser/velo_browser/VeloBrowser.swift)) built on `WKWebView` and linked directly to `libvelo.dylib` + `libbrotlidec.dylib`.
+3. A real-time animated race webpage ([`server/demo.html`](server/demo.html)) that works inside **VeloBrowser** *or* any standard browser (Chrome, Safari, Firefox).
+
+### Prerequisites
+
+- **Compiler**: C++20 compiler (`g++-16` via Homebrew on macOS, or `g++` 12+ on Linux). On macOS, `swiftc` (Xcode Command Line Tools) is used to build `VeloBrowser`.
+- **Baseline libraries**: `pkg-config`, `brotli`, `zstd`, `lz4`, `libdeflate`, and `python3`:
+  ```bash
+  # macOS (Homebrew)
+  brew install gcc pkg-config brotli zstd lz4 libdeflate python3
+  ```
+- **Held-out modern web corpus** (collected once into `/tmp/velo-web-corpus` so raw third-party web pages stay outside the repo):
+  ```bash
+  python3 tools/collect_web_corpus.py --out /tmp/velo-web-corpus
+  ```
+
+### Option A: One-Command Native VeloBrowser Launch (macOS — Recommended)
+
+Builds `libvelo.dylib` and `VeloBrowser`, starts the HTTP/1.1 server, and opens the native browser window directly on the live race page:
+
+```bash
+./scripts/run_demo.sh
+```
+
+Click **Start Live Race** to watch both progress bars and live MiB/s sparklines race in real time. Every single byte received over TCP is decompressed natively and verified against its expected SHA-256 checksum.
+
+### Option B: Run in Any Browser (Chrome / Safari / Firefox / Linux)
+
+```bash
+# 1. Build libvelo shared library
+make -C velo build/libvelo.dylib
+
+# 2. Start the HTTP/1.1 server (serves both Brotli and Velo)
+python3 server/velo_server.py --corpus /tmp/velo-web-corpus --port 8080
+```
+
+Open **`http://127.0.0.1:8080/demo`** in your browser and click **Start Live Race**.
+
+> **Controls you can test live:**
+> - **Payload Size**: `1×` (12.7 MiB) up to `32×` (407.7 MiB) of individually compressed real web bundles (no cross-copy LZ cheating).
+> - **Velo Encoding**: `velo -L9 (1T Stream)` (apples-to-apples single-core) vs. `velo -L9 (MT-4 Parallel)` (4-core independent-chunk parallel decode).
+> - **Brotli Encoding**: `brotli -q9 (Stream)` vs. `brotli -q11 (Max Compression)`.
+> - **Server Link Pacing**: `Localhost Unlimited` (pure decode + TCP), or real server-side TCP token-bucket pacing for `Wi-Fi 6 (300 Mbps)`, `5G (100 Mbps)`, and `4G LTE (50 Mbps)`.
+
+### Option C: Automated CLI End-to-End HTTP/1.1 Benchmark
+
+Runs the full 82-file held-out corpus over real HTTP/1.1 keep-alive sockets in both static CDN mode (`16 KiB` TLS-sized chunks) and dynamic on-the-fly origin mode, verifying SHA-256 on all 82 responses:
+
+```bash
+python3 server/http_bench.py --corpus /tmp/velo-web-corpus
+```
+
+---
+
+## How to Integrate Velo
+
+### 1. C / C++ / Rust / Go / Python / Swift (via `libvelo` C99 ABI)
+
+Build the shared (`libvelo.dylib` / `libvelo.so`) and static (`libvelo.a`) libraries:
+
+```bash
+cd velo
+make all test
+```
+
+Include [`velo/libvelo.h`](velo/libvelo.h) and link `-lvelo`:
+
+```c
+#include "libvelo.h"
+#include <stdlib.h>
+
+// 1. One-shot compress (enable independent_chunks for multi-core decode on large assets)
+velo_compress_options_t opts;
+velo_default_options(&opts);
+opts.level = 9;              // 1 = fast dynamic (410 MiB/s), 5 = balanced, 9 = 2-pass optimal DP
+opts.independent_chunks = 1; // Optional: enables multi-threaded decompression
+
+size_t bound = velo_compress_bound(raw_len);
+uint8_t* comp = malloc(bound);
+size_t comp_len = velo_compress(raw, raw_len, comp, bound, &opts);
+
+// 2. One-shot or multi-threaded decompress (auto-falls back to 1T on small/non-chunked frames)
+size_t orig_len = 0;
+velo_get_decompressed_size(comp, comp_len, &orig_len);
+uint8_t* plain = malloc(orig_len);
+size_t got = velo_decompress_mt(comp, comp_len, plain, orig_len, 4);
+
+// 3. Incremental streaming decode (for HTTP/2, HTTP/3, or network socket callbacks)
+velo_stream_decoder_t* sd = velo_stream_create();
+size_t in_consumed = 0, out_written = 0;
+velo_stream_status_t st = velo_stream_feed(
+    sd, net_chunk, net_len, &in_consumed, out_buf, out_cap, &out_written);
+// Repeat while st == VELO_STREAM_OK (drain) or VELO_STREAM_NEED_INPUT (feed next packet)
+velo_stream_destroy(sd);
+```
+
+Python `ctypes` bindings are ready to drop in from [`server/native_codecs.py`](server/native_codecs.py).
+
+### 2. HTTP Servers, CDNs & Reverse Proxies
+
+Follow standard RFC 9110 content negotiation (see [`server/velo_server.py`](server/velo_server.py) for a complete working reference):
+
+1. Check the incoming `Accept-Encoding` header for `velo`.
+2. Serve precompressed static assets encoded at `-L9` (optionally with `independent_chunks = 1` for bundles ≥ 256 KiB), or compress dynamic API/HTML responses on the fly at `-L1` (`410 MiB/s`) or `-L5` (`137 MiB/s`).
+3. Return response headers:
+   ```http
+   Content-Encoding: velo
+   Vary: Accept-Encoding
+   ```
+4. Fall back seamlessly to `br`, `zstd`, or `gzip` for clients that do not advertise `velo`.
+
+### 3. Chromium (Desktop & Android ARM64)
+
+A drop-in `net::FilterSourceStream` implementation (`VeloSourceStream`) wrapping `libvelo.h` is provided in [`browser/chromium/`](browser/chromium/):
+- [`browser/chromium/velo_source_stream.h`](browser/chromium/velo_source_stream.h)
+- [`browser/chromium/velo_source_stream.cc`](browser/chromium/velo_source_stream.cc)
+- [`browser/chromium/README.md`](browser/chromium/README.md) — exact 5-file Chromium wiring patch, `BUILD.gn`, Android ARM64 `gn args`, and `simpleperf` / Perfetto smartphone profiling protocol.
+
+### 4. Native macOS / iOS Apps (`WKWebView`)
+
+Register a `WKURLSchemeHandler` that advertises `Accept-Encoding: velo` and pipes incoming chunks through `velo_stream_feed()` before calling `urlSchemeTask.didReceive(_:)`. See [`browser/velo_browser/VeloBrowser.swift`](browser/velo_browser/VeloBrowser.swift) (`VeloSchemeHandler`) for a complete working Swift example.
+
+---
+
+## Headline Benchmarks (Held-Out Modern Web Corpus, Apple M1 Pro ARM64)
+
+Measured with [`velo/bench_full.cpp`](velo/bench_full.cpp) on the strictly origin-disjoint **82-file, 12.74 MiB** held-out test set (HTML, CSS, JS, JSON):
 
 | Benchmark | Velo v0.8 | Brotli (`-q9` / `-q11`) | Speedup vs. Brotli | vs. Zstd (`-9` / `-19`) |
 |---|---:|---:|---:|---:|
@@ -21,14 +176,14 @@ On a stratified, origin-disjoint **82-file, 12.74 MiB held-out modern web corpus
 | **HTTP/1.1 Stream Decode (16 KiB TCP chunks)** | **1,638.0 MiB/s** (`MT4`: **2,537.8**) | 608.0 MiB/s | **2.69×** (`MT4`: **4.17×**) | **1.24×** (`MT4`: **1.92×**) |
 | **Compression Ratio (`-L9` / `-L9 dict`)** | **16.85% / 16.81%** | 17.18% (`-q4`) / 15.55% (`-q9`) | **Smaller than `-q4`** | +0.53% vs. Zstd `-9` |
 
-See [VELO_REPORT.md](VELO_REPORT.md) for the complete benchmark tables (including per-resource-type HTML/CSS/JS/JSON breakdowns, dynamic origin E2E latency, and mobile ARM64 page delivery projections).
+See [`VELO_REPORT.md`](VELO_REPORT.md) for the full benchmark tables, per-resource-type (HTML/CSS/JS/JSON) breakdowns, dynamic origin E2E latency, and mobile ARM64 page delivery projections.
 
 ---
 
 ## Architecture Highlights
 
 - **`HUFF8` — 8-Way Round-Robin Interleaved 10-Bit Canonical MSB Huffman** ([`velo/velo_huff.hpp`](velo/velo_huff.hpp)):
-  Breaks serial bit-reader dependencies across 8 interleaved streams (`1,949 MiB/s` standalone), keeps all 8 streams balanced to ±1% with a single output pointer, and builds a single 2 KiB L1-resident LUT via ARM64 NEON `vst1q_u16` in **0.44 µs**.
+  Breaks serial bit-reader dependencies across 8 interleaved streams (`1,949 MiB/s` standalone), keeps all 8 streams balanced to ±1% with a single output pointer, and builds a 2 KiB L1-resident LUT via ARM64 NEON `vst1q_u16` in **0.44 µs**.
 - **Branchless ARM64 NEON LZ Execution Engine** ([`velo/velo.cpp`](velo/velo.cpp)):
   Compact 8-bit `CMD` token (`off_mode:2 | ll:2 | ml:4`) + byte-aligned `OFF_RAW` + Huffman-coded `LIT`/`CMD`/`XLL`/`XML` streams. Repeat offsets (`r0`, `r1`) and extra lengths resolve branchlessly in GP registers; distance-tiered NEON copy kernels (`wild_copy32`, `wild_copy16`, `vqtbl1q_u8` tile-shuffle) eliminate partial-overlap store-forwarding stalls. Optional NEON `vaddq_u8` sub-literal delta mode activates automatically per block when beneficial.
 - **2-Pass Exact-Entropy Decode-Cost-Aware Optimal DP (`-L9`)**:
@@ -36,91 +191,9 @@ See [VELO_REPORT.md](VELO_REPORT.md) for the complete benchmark tables (includin
 - **8 KiB Fast-Start Block + Independent-Chunk Multi-Core Framing**:
   Files > 32 KiB open with an 8 KiB first block so browsers can parse HTML/CSS/JS within ~8 µs. Enabling `independent_chunks` writes a chunk index table (`FLAG_CHUNKED = 0x10`) allowing lock-free parallel decode across up to 8 cores (`velo_decompress_mt`).
 - **True Incremental `StreamDecoder`**:
-  Handles arbitrary network input/output chunk sizes (down to 1 byte at a time) with `256 MiB` frame OOM protection and malformed-block rejection.
+  Handles arbitrary network input/output chunk sizes (down to 1 byte at a time) with lazy block-by-block buffer allocation, `256 MiB` frame OOM protection, and malformed-block rejection.
 - **4 × 16 KiB Typed Static Web Dictionaries** ([`velo/velo_web_dicts.hpp`](velo/velo_web_dicts.hpp)):
   Trained strictly on the disjoint train split (`HTML`, `CSS`, `JS`, `JSON`) via [`velo/train_dicts.cpp`](velo/train_dicts.cpp).
-
----
-
-## Quick Start
-
-### Prerequisites
-- C++20 compiler (`g++` 12+ or `g++-16` on macOS Homebrew; ARM64 NEON + CRC32C accelerated, portable C++ fallback on x86-64).
-- For running the comparative benchmark (`bench_full` / `http_bench.py`): `pkg-config`, `brotli`, `zstd`, `lz4`, `libdeflate`, and `python3`.
-
-### Build & Run Verification Suite
-
-```bash
-cd velo
-make all test
-```
-
-This builds:
-- `velo/build/libvelo.dylib` (or `.so` on Linux) and `velo/build/libvelo.a`
-- `velo/build/test_velo` — compiled with `-fsanitize=address,undefined` (**450 roundtrip checks + 2,504 adversarial fuzz tests**)
-- `velo/build/test_capi` — pure C99 (`-std=c99 -Wall -Wextra -Werror`) ABI verification against `libvelo`
-- `velo/build/bench_full` — full corpus benchmark against Brotli, Zstd, libdeflate, and LZ4-HC
-
-### Collect Held-Out Modern Web Corpus & Run Benchmarks
-
-```bash
-# 1. Collect stratified, origin-disjoint web corpus (stored outside repo in /tmp)
-python3 tools/collect_web_corpus.py --out /tmp/velo-web-corpus
-
-# 2. Run C++ codec benchmark (overall, per-type HTML/CSS/JS/JSON, MT scaling)
-cd velo && make bench
-
-# 3. Run real HTTP/1.1 keep-alive TCP + 16 KiB streaming benchmark (82/82 SHA-256 verified)
-python3 ../server/http_bench.py --corpus /tmp/velo-web-corpus
-```
-
-### Launch the Interactive Live Browser Race (Brotli vs. Velo)
-
-Runs a real HTTP/1.1 server (`Content-Encoding: br` & `Content-Encoding: velo`), compiles the native macOS **VeloBrowser** (`WKWebView` + `libvelo.dylib` + `libbrotlidec.dylib` + native `velo-http://` scheme handler), and opens the real-time animated side-by-side loading race:
-
-```bash
-./scripts/run_demo.sh
-```
-
-You can also open `http://127.0.0.1:8080/demo` in any standard browser while `server/velo_server.py` is running.
-
-### Run Standalone HTTP/1.1 Reference Server
-
-```bash
-python3 server/velo_server.py --corpus /tmp/velo-web-corpus --port 8080
-# Negotiates Accept-Encoding: velo, velo-mt, br, zstd, gzip (static cache or ?dynamic=1)
-```
-
----
-
-## C99 API Example ([`velo/libvelo.h`](velo/libvelo.h))
-
-```c
-#include "libvelo.h"
-#include <stdlib.h>
-
-// One-shot compress (with independent chunks for parallel decode)
-velo_compress_options_t opts;
-velo_default_options(&opts);
-opts.level = 9;
-opts.independent_chunks = 1;
-
-size_t bound = velo_compress_bound(raw_len);
-uint8_t* comp = malloc(bound);
-size_t comp_len = velo_compress(raw, raw_len, comp, bound, &opts);
-
-// Multi-threaded decompress (auto-falls back to 1T on small/non-chunked frames)
-size_t orig_len = 0;
-velo_get_decompressed_size(comp, comp_len, &orig_len);
-uint8_t* plain = malloc(orig_len);
-size_t got = velo_decompress_mt(comp, comp_len, plain, orig_len, 4);
-
-// Incremental network-chunk streaming decode
-velo_stream_decoder_t* sd = velo_stream_create();
-velo_stream_status_t st = velo_stream_feed(
-    sd, net_chunk, net_len, &in_consumed, out_buf, out_cap, &out_written);
-velo_stream_destroy(sd);
-```
 
 ---
 
@@ -144,35 +217,49 @@ velo_stream_destroy(sd);
 
 ---
 
+## Testing & Verification
+
+```bash
+cd velo
+make all test
+```
+
+- **ASan + UBSan Suite** ([`velo/test_velo.cpp`](velo/test_velo.cpp)): **450 roundtrip checks** (edge sizes 0 B–600 KiB, periods 1–31, random, HTML/CSS/JS/JSON, normal/dict/CRC/chunked MT 1/2/4/8T, 1-byte and arbitrary-chunk streaming) + **2,504 adversarial fuzz tests** across `decompress`, `decompress_mt`, and `StreamDecoder` — 0 warnings, 0 sanitizer errors.
+- **Pure C99 ABI Suite** ([`velo/test_capi.c`](velo/test_capi.c)): Compiled with `gcc -std=c99 -Wall -Wextra -Werror` against `libvelo`.
+
+---
+
 ## Repository Structure
 
 ```text
 .
-├── README.md                  # Project overview, benchmarks, quick start, wire format
-├── VELO_REPORT.md             # Full benchmark & engineering report
-├── DESIGN.md                  # Original project charter and target goals
-├── RESEARCH.md                # Phase-1 research program and empirical discipline
+├── README.md                    # Overview, live demo screenshot, quick start, integration guide
+├── VELO_REPORT.md               # Full benchmark & engineering report
+├── DESIGN.md                    # Original project charter and target goals
+├── RESEARCH.md                  # Phase-1 research program and empirical discipline
+├── docs/
+│   └── velo-vs-brotli-demo.png  # Full-page screenshot of live HTTP/1.1 race
 ├── velo/
-│   ├── velo.hpp / velo.cpp    # Core C++20/ARM64 NEON codec, 2-pass DP, MT pool, StreamDecoder
-│   ├── velo_huff.hpp          # 8-way interleaved 10-bit canonical MSB Huffman (HUFF8)
-│   ├── velo_web_dicts.hpp     # 4 x 16 KiB static web dictionaries (trained on train split)
-│   ├── libvelo.h / libvelo.cpp# Clean C99 ABI wrapper (builds libvelo.dylib & libvelo.a)
-│   ├── train_dicts.cpp        # Corpus dictionary trainer
-│   ├── test_velo.cpp          # ASan/UBSan roundtrip + streaming + adversarial fuzz suite
-│   ├── test_capi.c            # Pure C99 ABI test
-│   ├── bench_full.cpp         # Comparative codec benchmark harness
+│   ├── velo.hpp / velo.cpp      # Core C++20/ARM64 NEON codec, 2-pass DP, MT pool, StreamDecoder
+│   ├── velo_huff.hpp            # 8-way interleaved 10-bit canonical MSB Huffman (HUFF8)
+│   ├── velo_web_dicts.hpp       # 4 x 16 KiB static web dictionaries (trained on train split)
+│   ├── libvelo.h / libvelo.cpp  # Clean C99 ABI wrapper (builds libvelo.dylib & libvelo.a)
+│   ├── train_dicts.cpp          # Corpus dictionary trainer
+│   ├── test_velo.cpp            # ASan/UBSan roundtrip + streaming + adversarial fuzz suite
+│   ├── test_capi.c              # Pure C99 ABI test
+│   ├── bench_full.cpp           # Comparative codec benchmark harness
 │   └── Makefile
 ├── server/
-│   ├── native_codecs.py       # Zero-dependency ctypes bindings to libvelo, brotli, zstd, gzip
-│   ├── velo_server.py         # HTTP/1.1 keep-alive content-negotiating server + /bundle + /demo + /api/race
-│   ├── demo.html              # Real-time animated side-by-side Brotli vs. Velo race UI
-│   └── http_bench.py          # Real TCP/HTTP streaming & dynamic origin E2E benchmark
+│   ├── native_codecs.py         # Zero-dependency ctypes bindings to libvelo, brotli, zstd, gzip
+│   ├── velo_server.py           # HTTP/1.1 keep-alive server + /bundle + /demo + /api/race
+│   ├── demo.html                # Real-time animated side-by-side Brotli vs. Velo race UI
+│   └── http_bench.py            # Real TCP/HTTP streaming & dynamic origin E2E benchmark
 ├── browser/
-│   ├── velo_browser/          # Native macOS Velo-enabled browser (WKWebView + libvelo + libbrotlidec)
-│   └── chromium/              # Chromium net::FilterSourceStream adapter & Android ARM64 build guide
+│   ├── velo_browser/            # Native macOS Velo-enabled browser (WKWebView + libvelo + libbrotlidec)
+│   └── chromium/                # Chromium net::FilterSourceStream adapter & Android ARM64 build guide
 ├── scripts/
-│   └── run_demo.sh            # One-command launcher for HTTP server + native VeloBrowser live race
+│   └── run_demo.sh              # One-command launcher for HTTP server + native VeloBrowser live race
 ├── tools/
-│   └── collect_web_corpus.py  # Stratified origin-disjoint web corpus collector
-└── research/                  # Phase-1 literature survey, deep-dive analyses, and early CSG-0 spike
+│   └── collect_web_corpus.py    # Stratified origin-disjoint web corpus collector
+└── research/                    # Phase-1 literature survey, deep-dive analyses, and early CSG-0 spike
 ```

@@ -182,10 +182,11 @@ int main(int argc, char** argv) {
     std::vector<BenchResult> results;
     velo::DecContext vctx;
 
-    auto bench_velo = [&](int lvl, int dict_id, bool chunked, int mt_threads, bool turbo, const std::string& label) {
+    auto bench_velo = [&](int lvl, int dict_id, bool chunked, int mt_threads,
+                          bool turbo, bool hyper, const std::string& label) {
         return run_codec(
             label, items,
-            [lvl, dict_id, chunked, turbo](const std::vector<uint8_t>& in) {
+            [lvl, dict_id, chunked, turbo, hyper](const std::vector<uint8_t>& in) {
                 std::vector<uint8_t> out;
                 velo::CompressOptions opts;
                 opts.level = lvl;
@@ -193,6 +194,7 @@ int main(int argc, char** argv) {
                 opts.with_checksum = false;
                 opts.independent_chunks = chunked;
                 opts.turbo = turbo;
+                opts.hyper = hyper;
                 velo::compress_ex(in.data(), in.size(), out, opts);
                 return out;
             },
@@ -207,17 +209,20 @@ int main(int argc, char** argv) {
             });
     };
 
-    results.push_back(bench_velo(5,  0, false, 1, true,  "velo -T5 (turbo)"));
-    results.push_back(bench_velo(9,  0, false, 1, true,  "velo -T9 (turbo)"));
-    results.push_back(bench_velo(9, -1, false, 1, true,  "velo -T9 (dict)"));
-    results.push_back(bench_velo(9,  0, true,  4, true,  "velo -T9 (MT4)"));
-    results.push_back(bench_velo(1,  0, false, 1, false, "velo -L1"));
-    results.push_back(bench_velo(5,  0, false, 1, false, "velo -L5"));
-    results.push_back(bench_velo(9,  0, false, 1, false, "velo -L9"));
-    results.push_back(bench_velo(9, -1, false, 1, false, "velo -L9 (dict)"));
-    results.push_back(bench_velo(9,  0, true,  1, false, "velo -L9 (chk1)"));
-    results.push_back(bench_velo(9,  0, true,  4, false, "velo -L9 (MT4)"));
-    results.push_back(bench_velo(9,  0, true,  8, false, "velo -L9 (MT8)"));
+    results.push_back(bench_velo(5,  0, false, 1, true,  false, "velo -T5 (turbo)"));
+    results.push_back(bench_velo(9,  0, false, 1, true,  false, "velo -T9 (turbo)"));
+    results.push_back(bench_velo(9, -1, false, 1, true,  false, "velo -T9 (dict)"));
+    results.push_back(bench_velo(9,  0, true,  4, true,  false, "velo -T9 (MT4)"));
+    results.push_back(bench_velo(9,  0, false, 1, false, true,  "velo -H9 (hyper)"));
+    results.push_back(bench_velo(9, -1, false, 1, false, true,  "velo -H9 (dict)"));
+    results.push_back(bench_velo(9,  0, true,  4, false, true,  "velo -H9 (MT4)"));
+    results.push_back(bench_velo(1,  0, false, 1, false, false, "velo -L1"));
+    results.push_back(bench_velo(5,  0, false, 1, false, false, "velo -L5"));
+    results.push_back(bench_velo(9,  0, false, 1, false, false, "velo -L9"));
+    results.push_back(bench_velo(9, -1, false, 1, false, false, "velo -L9 (dict)"));
+    results.push_back(bench_velo(9,  0, true,  1, false, false, "velo -L9 (chk1)"));
+    results.push_back(bench_velo(9,  0, true,  4, false, false, "velo -L9 (MT4)"));
+    results.push_back(bench_velo(9,  0, true,  8, false, false, "velo -L9 (MT8)"));
 
     auto bench_brotli = [&](int q) {
         return run_codec(

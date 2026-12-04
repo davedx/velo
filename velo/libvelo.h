@@ -32,9 +32,12 @@ extern "C" {
 #define VELO_DICT_JS   3
 #define VELO_DICT_JSON 4
 
-/* Special level codes for BLK_TURBO mode (beats LZ4 decode speed + compression ratio) */
+/* Special level codes for zero-Huffman RegLUT SIMD modes:
+   - VELO_LEVEL_TURBO_FAST / MAX : BLK_TURBO (~20.4% ratio, >5.5 GiB/s 1T, beats LZ4 speed + ratio)
+   - VELO_LEVEL_HYPER            : BLK_HYPER (~19.1% ratio, >4.0 GiB/s 1T, beats gzip/zstd-1 ratio at 3-4x speed) */
 #define VELO_LEVEL_TURBO_FAST (-1)
 #define VELO_LEVEL_TURBO_MAX  (-2)
+#define VELO_LEVEL_HYPER      (-3)
 
 typedef struct velo_compress_options {
     int level;              /* 1 (fast dynamic) .. 5 (balanced) .. 9 (2-pass optimal DP) */

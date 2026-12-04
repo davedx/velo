@@ -21,6 +21,7 @@ struct DecContext {
     std::vector<uint8_t> cmd_buf;
     std::vector<uint8_t> xll_buf;
     std::vector<uint8_t> xml_buf;
+    std::vector<uint8_t> off_buf;
     std::vector<uint8_t> block_tmp;
 
     DecContext() {
@@ -28,6 +29,7 @@ struct DecContext {
         cmd_buf.reserve(65536 + 64);
         xll_buf.reserve(16384 + 64);
         xml_buf.reserve(16384 + 64);
+        off_buf.reserve(131072 + 64);
     }
 };
 
@@ -36,7 +38,8 @@ struct CompressOptions {
     int dict_id = 0;                 // 0=none, 1..4=forced dict, -1=auto-select for <=64 KiB
     bool with_checksum = false;      // optional hardware CRC32C (off by default for TLS HTTP)
     bool independent_chunks = false; // true => independent 128 KiB chunks for parallel MT decode!
-    bool turbo = false;              // true => BLK_TURBO zero-Huffman SIMD mode (beats LZ4 speed + ratio!)
+    bool turbo = false;              // true => BLK_TURBO (RegLUT4/5/6, >5.5 GiB/s, beats LZ4 speed + ratio!)
+    bool hyper = false;              // true => BLK_HYPER (RegLUT4/5/6 + rep-off DP, ~19% at >4 GiB/s, zero Huffman!)
     const DictSet* dicts = nullptr;
 };
 

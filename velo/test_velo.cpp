@@ -44,13 +44,15 @@ static void check_streaming(const char* name, const std::vector<uint8_t>& src,
 }
 
 static void check_roundtrip(const char* name, const std::vector<uint8_t>& src,
-                            int level, int dict_id, bool with_crc, bool chunked = false, bool turbo = false) {
+                            int level, int dict_id, bool with_crc, bool chunked = false,
+                            bool turbo = false, bool hyper = false) {
     velo::CompressOptions opts;
     opts.level = level;
     opts.dict_id = dict_id;
     opts.with_checksum = with_crc;
     opts.independent_chunks = chunked;
     opts.turbo = turbo;
+    opts.hyper = hyper;
 
     std::vector<uint8_t> comp;
     if (!velo::compress_ex(src.data(), src.size(), comp, opts)) {
@@ -207,10 +209,13 @@ int main() {
                 total_checks++;
             }
         }
-        // Verify BLK_TURBO (fast & DP, normal, dict, CRC, chunked MT, streaming!)
-        check_roundtrip(name.c_str(), data, 5, 0, false, false, true);
-        check_roundtrip(name.c_str(), data, 9, -1, true, data.size() >= 30000, true);
-        total_checks += 2;
+        // Verify BLK_TURBO (RegLUT4/5/6, fast & DP, normal, dict, CRC, chunked MT, streaming!)
+        check_roundtrip(name.c_str(), data, 5, 0, false, false, true, false);
+        check_roundtrip(name.c_str(), data, 9, -1, true, data.size() >= 30000, true, false);
+        // Verify BLK_HYPER (RegLUT4/5/6 + rep-off DP, normal, dict, CRC, chunked MT, streaming!)
+        check_roundtrip(name.c_str(), data, 9, 0, false, false, false, true);
+        check_roundtrip(name.c_str(), data, 9, -1, true, data.size() >= 30000, false, true);
+        total_checks += 4;
     }
 
     // 4c. Extreme 1-byte-at-a-time streaming check on empty, small, normal, and chunked frames

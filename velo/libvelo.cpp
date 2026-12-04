@@ -38,7 +38,10 @@ size_t velo_compress(const uint8_t* src, size_t src_size,
     try {
         velo::CompressOptions co;
         if (opts) {
-            if (opts->level < 0) {
+            if (opts->level <= VELO_LEVEL_HYPER) {
+                co.hyper = true;
+                co.level = 9;
+            } else if (opts->level < 0) {
                 co.turbo = true;
                 co.level = (opts->level <= VELO_LEVEL_TURBO_MAX) ? 9 : 5;
             } else {

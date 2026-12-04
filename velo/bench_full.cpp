@@ -329,7 +329,15 @@ int main(int argc, char** argv) {
                 static_cast<int>(in.size()), static_cast<int>(dst_cap), static_cast<int>(dst_cap)));
         }));
 
-    std::printf("\n=== 1. OVERALL HELD-OUT MODERN WEB BENCHMARK (82 files, 12.74 MiB, Apple M1 Pro ARM64) ===\n");
+#if defined(__x86_64__) || defined(_M_X64)
+    const char* arch_label = "x86_64";
+#elif defined(__aarch64__) || defined(__ARM_NEON)
+    const char* arch_label = "ARM64";
+#else
+    const char* arch_label = "Portable";
+#endif
+    std::printf("\n=== 1. OVERALL HELD-OUT MODERN WEB BENCHMARK (%zu files, %.2f MiB, %s) ===\n",
+                items.size(), results[0].raw_bytes / 1048576.0, arch_label);
     std::printf("%-16s | %10s | %6s | %9s | %9s | %10s | %10s\n",
                 "Codec", "Comp Bytes", "Ratio", "Enc MiB/s", "Dec MiB/s", "Small(us)", "1st4K(us)");
     std::printf("-----------------+------------+--------+-----------+-----------+------------+-----------\n");

@@ -1087,45 +1087,52 @@ static __attribute__((noinline)) bool execute_lz_block(
     const uint8_t* lp_end = lit_buf + num_lits;
 
     uint64_t r0 = rep[0], r1 = rep[1];
+#if !VELO_X86
     asm("" : "+r"(r0), "+r"(r1));
+#endif
     const uint8_t* dict_end = dict ? (dict + dict_size) : nullptr;
 
     size_t i = 0;
     for (; i < num_seqs; ++i) {
-        const uint8_t* saved_xll = xll_ptr;
-        const uint8_t* saved_xml = xml_ptr;
         uint8_t cmd = cmd_buf[i];
         uint32_t off_mode = cmd & 3;
         uint32_t ll = (cmd >> 2) & 3;
         uint32_t ml = (cmd >> 4) + MIN_MATCH;
 
         uint32_t is_xll = (ll == 3);
+        uint32_t is_xml = (ml == 18);
+#if VELO_X86
+        ll += is_xll ? static_cast<uint32_t>(*xll_ptr) : 0u;
+        ml += is_xml ? static_cast<uint32_t>(*xml_ptr) : 0u;
+#else
         uint32_t xll_add = (-is_xll) & static_cast<uint32_t>(*xll_ptr);
         asm("" : "+r"(xll_add));
         ll += xll_add;
-        xll_ptr += is_xll;
-        if (__builtin_expect(ll == 258, 0)) {
-            uint32_t v = 0;
-            if (!read_varint(xll_ptr, xll_end, v)) return false;
-            ll += v;
-        }
-
-        uint32_t is_xml = (ml == 18);
         uint32_t xml_add = (-is_xml) & static_cast<uint32_t>(*xml_ptr);
         asm("" : "+r"(xml_add));
         ml += xml_add;
-        xml_ptr += is_xml;
-        if (__builtin_expect(ml == 273, 0)) {
-            uint32_t v = 0;
-            if (!read_varint(xml_ptr, xml_end, v)) return false;
-            ml += v;
+#endif
+        const uint8_t* next_xll = xll_ptr + is_xll;
+        const uint8_t* next_xml = xml_ptr + is_xml;
+
+        if (__builtin_expect((ll == 258) | (ml == 273), 0)) {
+            if (ll == 258) {
+                uint32_t v = 0;
+                if (!read_varint(next_xll, xll_end, v)) return false;
+                ll += v;
+            }
+            if (ml == 273) {
+                uint32_t v = 0;
+                if (!read_varint(next_xml, xml_end, v)) return false;
+                ml += v;
+            }
         }
 
         if (__builtin_expect((op + ll + ml > fast_end) | (off_raw > off_safe_end), 0)) {
-            xll_ptr = saved_xll;
-            xml_ptr = saved_xml;
             break;
         }
+        xll_ptr = next_xll;
+        xml_ptr = next_xml;
 
         if constexpr (!IS_SUB) {
             wild_copy16(op, lp, ll);
@@ -1151,6 +1158,17 @@ static __attribute__((noinline)) bool execute_lz_block(
         lp += ll;
 
         uint32_t raw_o = load_u16(off_raw);
+#if VELO_X86
+        uint32_t new_off = (off_mode == 3) ? (raw_o + OFF_U16_BASE) : ((raw_o & 0xFFu) + 1u);
+        off_raw += (off_mode >= 2) ? (off_mode - 1u) : 0u;
+        if (__builtin_expect(new_off == OFF_U24_BASE, 0)) {
+            new_off = OFF_U24_BASE + (load_u32(off_raw) & 0xFFFFFFu);
+            off_raw += 3;
+        }
+        uint64_t off = (off_mode == 0) ? r0 : ((off_mode == 1) ? r1 : static_cast<uint64_t>(new_off));
+        r1 = (off_mode == 0) ? r1 : r0;
+        r0 = off;
+#else
         uint32_t m_u16 = static_cast<uint32_t>(-static_cast<int32_t>(off_mode == 3));
         asm("" : "+r"(m_u16));
         uint32_t new_off = (raw_o & (0xFFu | m_u16)) + (1u + (m_u16 & 256u));
@@ -1168,10 +1186,26 @@ static __attribute__((noinline)) bool execute_lz_block(
         uint64_t off = (r0 & m0) | (r1 & m1) | (static_cast<uint64_t>(new_off) & m23);
         r1 = (r1 & m0) | (r0 & ~m0);
         r0 = off;
+#endif
 
         size_t cur_pos = static_cast<size_t>(op - out_base);
         if (__builtin_expect(off <= cur_pos, 1)) {
             const uint8_t* mp = op - off;
+#if VELO_X86
+            if (__builtin_expect(off >= 16, 1)) {
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(op),
+                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(mp)));
+                if (__builtin_expect(ml > 16, 0)) {
+                    if (off >= 32) {
+                        wild_copy32(op + 16, mp + 16, ml - 16);
+                    } else {
+                        wild_copy16(op + 16, mp + 16, ml - 16);
+                    }
+                }
+            } else {
+                copy_overlap_wild(op, mp, static_cast<uint32_t>(off), ml);
+            }
+#else
             if (__builtin_expect(off >= 32, 1)) {
                 wild_copy32(op, mp, ml);
             } else if (off >= 16) {
@@ -1179,6 +1213,7 @@ static __attribute__((noinline)) bool execute_lz_block(
             } else {
                 copy_overlap_wild(op, mp, static_cast<uint32_t>(off), ml);
             }
+#endif
         } else if constexpr (HAS_DICT) {
             size_t dict_back = off - cur_pos;
             if (__builtin_expect(dict_back > dict_size, 0)) return false;

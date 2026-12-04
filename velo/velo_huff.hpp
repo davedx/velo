@@ -572,11 +572,10 @@ static inline void huff4_half_x86(
             uint32_t e1 = lut[b1 >> HUFF_SHIFT_10]; uint32_t l1 = e1 >> 8; b1 <<= l1; o1 += l1;
             uint32_t e2 = lut[b2 >> HUFF_SHIFT_10]; uint32_t l2 = e2 >> 8; b2 <<= l2; o2 += l2;
             uint32_t e3 = lut[b3 >> HUFF_SHIFT_10]; uint32_t l3 = e3 >> 8; b3 <<= l3; o3 += l3;
-            uint32_t packed = (e0 & 0xFFu) |
-                              ((e1 & 0xFFu) << 8) |
-                              ((e2 & 0xFFu) << 16) |
-                              ((e3 & 0xFFu) << 24);
-            store_u32(out, packed);
+            out[0] = static_cast<uint8_t>(e0);
+            out[1] = static_cast<uint8_t>(e1);
+            out[2] = static_cast<uint8_t>(e2);
+            out[3] = static_cast<uint8_t>(e3);
             out += 8;
         }
     }

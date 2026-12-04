@@ -150,6 +150,36 @@ Measured over real localhost HTTP/1.1 keep-alive TCP sockets using [`server/velo
 - **Chromium Browser Integration Kit**: [`browser/chromium/velo_source_stream.h`](browser/chromium/velo_source_stream.h), [`browser/chromium/velo_source_stream.cc`](browser/chromium/velo_source_stream.cc), [`browser/chromium/README.md`](browser/chromium/README.md)
 
 ### Verification Status
-- **ASan + UBSan Suite** ([`velo/test_velo.cpp`](velo/test_velo.cpp)): **450 roundtrip checks** (edge sizes 0 B–600 KiB, periods 1–31, random, HTML/CSS/JS/JSON, normal/dict/CRC/chunked MT 1/2/4/8T, 1-byte and arbitrary-chunk streaming) + **2,504 adversarial fuzz tests** (truncated, bit-flipped, and valid-magic garbage across `decompress`, `decompress_mt`, and `StreamDecoder`) — **0 warnings, 0 sanitizer errors**.
-- **Pure C99 ABI Suite** ([`velo/test_capi.c`](velo/test_capi.c)): Compiled with `gcc-16 -std=c99 -Wall -Wextra -Werror` against `libvelo.dylib` — passed one-shot, MT-4, prefix 4 KiB, and 37-byte incremental streaming checks.
+- **ARM64 ASan + UBSan Suite** ([`velo/test_velo.cpp`](velo/test_velo.cpp)): **450 roundtrip checks** + **2,504 adversarial fuzz tests** — **0 warnings, 0 sanitizer errors**.
+- **x86_64 ASan + UBSan Suite** (AVX2 + BMI2 + SSE4.2 on both Rosetta 2 Linux VM and bare-metal AMD EPYC Zen 5 CI): **450 roundtrip checks** + **2,504 adversarial fuzz tests** — **0 warnings, 0 sanitizer errors**.
+- **Pure C99 ABI Suite** ([`velo/test_capi.c`](velo/test_capi.c)): Passed on both ARM64 (`libvelo.dylib`) and x86_64 (`libvelo.so`) with `-std=c99 -Wall -Wextra -Werror`.
 - **End-to-End HTTP/1.1 Verification**: **82 / 82 held-out web assets** passed byte-exact SHA-256 verification over real HTTP/1.1 TCP sockets for both static and dynamic encodings.
+
+---
+
+## 7. x86_64 Port & Bare-Metal AMD EPYC 9V45 (Zen 5) Benchmark Results
+
+Velo's SIMD and entropy kernels are ported to x86_64 (**AVX2 + BMI2 + SSSE3 + SSE4.2**) with **100% bitstream & Castagnoli CRC32C parity** with ARM64:
+- **Spill-Free `noinline` 2×4-Way 5-Symbol/Refill `HUFF8` Kernel** (`velo/velo_huff.hpp`): Fits cleanly in x86_64's 16 GP registers, emits 1 packed 32-bit store per 4 symbols, uses BMI2 `shlx` + `movbe`, and AVX2 256-bit LUT fill (2.55× faster than naive 8-way or byte-store variants).
+- **Explicit Branchless `cmove` + AVX2 32-Byte Match Copy + SSSE3 `pshufb` Overlap** (`velo/velo.cpp`): Prevents GCC from converting 50/50 length/offset selects into mispredicted branches; uses `_mm_crc32_u64` hardware Castagnoli CRC32C and AVX2 32-byte `count_match`.
+
+Measured natively on **AMD EPYC 9V45 (Zen 5, 4 vCPUs, AVX2+BMI2+SSE4.2)** via GitHub Actions run `47371255758` (80 held-out web files, 11.87 MiB):
+
+| Codec | Comp Bytes | Ratio | Enc MiB/s | Dec MiB/s | Small ≤32K (µs) | 1st 4KiB (µs) |
+|---|---:|---:|---:|---:|---:|---:|
+| **`velo -L1`** | 3,081,116 | 24.75% | **499.2** | **1,926.6** | 7.74 | 8.41 |
+| **`velo -L5`** | 2,368,611 | 19.03% | **142.0** | 1,450.5 | **5.60** | **6.69** |
+| **`velo -L9`** | 2,120,409 | **17.04%** | 4.7 | **2,185.8** | **5.66** | **7.02** |
+| **`velo -L9 (dict)`** | 2,114,656 | **16.99%** | 4.7 | **2,192.2** | 6.88 | 7.38 |
+| **`velo -L9 (MT4)`** | 2,351,693 | 18.89% | 6.4 | **3,214.5** | 5.74 | 7.20 |
+| `brotli -q1` | 2,645,052 | 21.25% | 421.0 | 711.4 | 21.45 | 327.91 |
+| `brotli -q4` | 2,158,949 | 17.35% | 137.8 | 887.9 | 19.23 | 260.03 |
+| `brotli -q5` | 2,018,986 | 16.22% | 96.0 | 873.9 | 20.38 | 264.89 |
+| `brotli -q9` | 1,956,853 | 15.72% | 16.4 | 891.4 | 20.51 | 259.35 |
+| `brotli -q11` | 1,775,226 | 14.26% | 1.3 | 756.4 | 25.26 | 309.41 |
+| `zstd -3` | 2,283,838 | 18.35% | 498.8 | 2,165.4 | 6.04 | 43.58 |
+| `zstd -9` | 2,047,760 | 16.45% | 119.5 | 2,404.2 | 5.83 | 41.40 |
+| `zstd -19` | 1,918,192 | 15.41% | 5.7 | 2,061.3 | 6.55 | 27.54 |
+
+- **Large Web Bundles (≥ 256 KiB, 16 files, 8.83 MiB)**: `velo -L9 (1T)` **2,072.6 MiB/s** (**2.09×** Brotli `-q9`), `2T` **3,489.8 MiB/s** (**3.52×**), `4T` **4,363.9 MiB/s** (**4.41×** vs. Brotli `-q9`'s sequential **990.5 MiB/s**).
+- **Per-Resource-Type 1T Decode (`velo -L9` vs `brotli -q9`)**: HTML **2,551** vs 1,053 (**2.42×**), CSS **2,623** vs 1,212 (**2.16×**), JS **1,482** vs 537 (**2.76×**), JSON **4,214** vs 1,467 (**2.87×**).

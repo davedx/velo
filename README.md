@@ -161,14 +161,14 @@ Register a `WKURLSchemeHandler` that advertises `Accept-Encoding: velo` and pipe
 
 ---
 
-## Headline Benchmarks (Held-Out Modern Web Corpus, Apple M1 Pro ARM64)
+## Headline Benchmarks
 
-Measured with [`velo/bench_full.cpp`](velo/bench_full.cpp) on the strictly origin-disjoint **82-file, 12.74 MiB** held-out test set (HTML, CSS, JS, JSON):
+### ARM64 — Apple M1 Pro (82 Held-Out Web Files, 12.74 MiB, GCC 16 `-mcpu=native`)
 
 | Benchmark | Velo v0.8 | Brotli (`-q9` / `-q11`) | Speedup vs. Brotli | vs. Zstd (`-9` / `-19`) |
 |---|---:|---:|---:|---:|
 | **Single-Thread Decode (`-L9`)** | **2,190.9 MiB/s** | 694.5 / 590.6 MiB/s | **3.15× – 3.71×** | **1.24× – 1.40×** |
-| **Multi-Thread Decode (82 files, `MT8`)** | **3,400.3 MiB/s** | 694.5 / 590.6 MiB/s | **4.90× – 5.76×** | **1.92× – 2.17×** |
+| **Multi-Thread Decode (All files, `MT8`)** | **3,400.3 MiB/s** | 694.5 / 590.6 MiB/s | **4.90× – 5.76×** | **1.92× – 2.17×** |
 | **Large Bundles ≥ 256 KiB (`MT8`)** | **5,626.7 MiB/s** | 763.7 MiB/s *(seq only)* | **7.37×** | — |
 | **Small-File Latency (≤ 32 KiB)** | **7.35 µs** | 26.61 / 31.92 µs | **3.62× – 4.34×** | **1.31× – 1.40×** |
 | **Streaming Time-to-First-4KiB** | **8.34 µs** | 353.79 / 404.57 µs | **42.4× – 48.5×** | **4.45× – 6.97×** |
@@ -176,7 +176,22 @@ Measured with [`velo/bench_full.cpp`](velo/bench_full.cpp) on the strictly origi
 | **HTTP/1.1 Stream Decode (16 KiB TCP chunks)** | **1,638.0 MiB/s** (`MT4`: **2,537.8**) | 608.0 MiB/s | **2.69×** (`MT4`: **4.17×**) | **1.24×** (`MT4`: **1.92×**) |
 | **Compression Ratio (`-L9` / `-L9 dict`)** | **16.85% / 16.81%** | 17.18% (`-q4`) / 15.55% (`-q9`) | **Smaller than `-q4`** | +0.53% vs. Zstd `-9` |
 
-See [`VELO_REPORT.md`](VELO_REPORT.md) for the full benchmark tables, per-resource-type (HTML/CSS/JS/JSON) breakdowns, dynamic origin E2E latency, and mobile ARM64 page delivery projections.
+### x86_64 — Bare-Metal AMD EPYC 9V45 Zen 5 (4 vCPU, AVX2 + BMI2 + SSE4.2, GCC `-march=native`)
+
+Verified automatically in CI via [`.github/workflows/x86-bench.yml`](.github/workflows/x86-bench.yml) (80 held-out web files, 11.87 MiB):
+
+| Benchmark | Velo v0.8 (x86_64) | Brotli (`-q9` / `-q11`) | Speedup vs. Brotli | vs. Zstd (`-9` / `-19`) |
+|---|---:|---:|---:|---:|
+| **Single-Thread Decode (`-L9` / `-L9 dict`)** | **2,185.8 / 2,192.2 MiB/s** | 891.4 / 756.4 MiB/s | **2.46× – 2.90×** | 0.91× / **1.06×** |
+| **Multi-Thread Decode (All files, `MT4`)** | **3,214.5 MiB/s** | 891.4 / 756.4 MiB/s | **3.61× – 4.25×** | **1.34× – 1.56×** |
+| **Large Bundles ≥ 256 KiB (`MT4`)** | **4,363.9 MiB/s** | 990.5 MiB/s *(seq only)* | **4.41×** | — |
+| **Small-File Latency (≤ 32 KiB)** | **5.66 µs** | 20.51 / 25.26 µs | **3.62× – 4.46×** | **1.03× – 1.16×** |
+| **Streaming Time-to-First-4KiB** | **7.02 µs** | 259.35 / 309.41 µs | **36.9× – 44.1×** | **3.92× – 5.90×** |
+| **Dynamic Encode (`-L1` / `-L5`)** | **499.2 / 142.0 MiB/s** | 421.0 (`-q1`) / 96.0 (`-q5`) | **1.19× / 1.48×** | — |
+| **Per-Type 1T Decode (HTML / CSS / JS / JSON)** | **2,551 / 2,623 / 1,482 / 4,214 MiB/s** | 1,053 / 1,212 / 537 / 1,467 | **2.16× – 2.87×** | Faster on CSS (`2,623` vs `2,532`) |
+| **Compression Ratio (`-L9` / `-L9 dict`)** | **17.04% / 16.99%** | 17.35% (`-q4`) / 15.72% (`-q9`) | **Smaller than `-q4`** | +0.54% vs. Zstd `-9` |
+
+See [`VELO_REPORT.md`](VELO_REPORT.md) for the full benchmark tables, per-resource-type breakdowns, dynamic origin E2E latency, and mobile ARM64 page delivery projections.
 
 ---
 

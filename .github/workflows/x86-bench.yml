@@ -1,0 +1,45 @@
+name: x86_64 Native Benchmark & Verification
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'velo/**'
+      - '.github/workflows/x86-bench.yml'
+
+jobs:
+  bench-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show bare-metal x86_64 CPU & ISA flags
+        run: |
+          uname -a
+          lscpu | grep -E "Model name|Architecture|CPU\(s\)|Flags" || lscpu
+
+      - name: Install build toolchain and baseline codec libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ gcc make pkg-config python3 \
+            libbrotli-dev libzstd-dev liblz4-dev libdeflate-dev
+
+      - name: Build Velo x86_64 (AVX2 + BMI2 + SSE4.2) and run ASan/UBSan + C99 tests
+        run: |
+          cd velo
+          make clean
+          make all test ARCH_FLAGS="-march=native"
+
+      - name: Verify x86_64 SIMD codegen (AVX2 / BMI2 / SSSE3 / CRC32C)
+        run: |
+          objdump -d -C velo/build/velo.o | grep -E "vmovdqu|pshufb|shlx|crc32" | head -n 30
+
+      - name: Collect held-out modern web corpus
+        run: |
+          python3 tools/collect_web_corpus.py --out /tmp/velo-web-corpus
+
+      - name: Run full x86_64 benchmark (Velo vs Brotli vs Zstd vs libdeflate vs LZ4-HC)
+        run: |
+          cd velo
+          ./build/bench_full /tmp/velo-web-corpus

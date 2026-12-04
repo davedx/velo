@@ -27,6 +27,13 @@
 #define VELO_ARM_CRC32 0
 #endif
 
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#define VELO_X86 1
+#else
+#define VELO_X86 0
+#endif
+
 namespace velo {
 
 namespace {
@@ -53,15 +60,30 @@ enum BlockType : uint8_t {
     BLK_LZ_SUB = 3,
 };
 
+// Cross-architecture exact Castagnoli CRC32C (polynomial 0x82F63B78):
+// Bit-identical across ARMv8 CRC32C, x86_64 SSE4.2 CRC32C, and portable software fallback.
 static inline uint32_t fast_crc32(const uint8_t* data, size_t n) {
     uint32_t crc = 0xFFFFFFFFu;
     size_t i = 0;
 #if VELO_ARM_CRC32
     while (i + 8 <= n) { crc = __crc32cd(crc, load_u64(data + i)); i += 8; }
     while (i < n) crc = __crc32cb(crc, data[i++]);
+#elif VELO_X86 && defined(__SSE4_2__)
+    uint64_t crc64 = crc;
+    while (i + 8 <= n) { crc64 = _mm_crc32_u64(crc64, load_u64(data + i)); i += 8; }
+    crc = static_cast<uint32_t>(crc64);
+    while (i < n) crc = _mm_crc32_u8(crc, data[i++]);
 #else
-    crc = 2166136261u;
-    for (; i < n; ++i) { crc ^= data[i]; crc *= 16777619u; }
+    static const auto tbl = []() {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t b = 0; b < 256; ++b) {
+            uint32_t c = b;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? (0x82F63B78u ^ (c >> 1)) : (c >> 1);
+            t[b] = c;
+        }
+        return t;
+    }();
+    for (; i < n; ++i) crc = tbl[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
 #endif
     return ~crc;
 }
@@ -78,6 +100,19 @@ static inline uint32_t hash3(const uint8_t* p, int shift) {
 
 static inline size_t count_match(const uint8_t* a, const uint8_t* b, const uint8_t* a_end) {
     const uint8_t* start = a;
+#if VELO_X86 && defined(__AVX2__)
+    while (a + 32 <= a_end) {
+        __m256i va = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a));
+        __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b));
+        uint32_t eq = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(va, vb)));
+        if (eq != 0xFFFFFFFFu) {
+            a += static_cast<size_t>(__builtin_ctz(~eq));
+            return static_cast<size_t>(a - start);
+        }
+        a += 32;
+        b += 32;
+    }
+#endif
     while (a + 8 <= a_end) {
         uint64_t diff = load_u64(a) ^ load_u64(b);
         if (diff != 0) {
@@ -846,10 +881,10 @@ static void encode_block_optimal_dp_2pass(const uint8_t* buf, size_t block_start
 }
 
 // ============================================================================
-// ARM64 NEON ULTRA-FAST BRANCHLESS PHASE 2 DECODER
+// ARM64 NEON + x86_64 AVX2/SSSE3 ULTRA-FAST BRANCHLESS PHASE 2 DECODER
 // ============================================================================
 
-#if VELO_NEON
+#if VELO_NEON || (VELO_X86 && defined(__SSSE3__))
 alignas(64) static const uint8_t OVERLAP_SHUF[16][16] = {
     {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
     {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
@@ -878,6 +913,16 @@ static inline void wild_copy16(uint8_t* dst, const uint8_t* src, size_t len) {
         size_t i = 16;
         do { vst1q_u8(dst + i, vld1q_u8(src + i)); i += 16; } while (i < len);
     }
+#elif VELO_X86 && defined(__SSE2__)
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm_loadu_si128(reinterpret_cast<const __m128i*>(src)));
+    if (__builtin_expect(len > 16, 0)) {
+        size_t i = 16;
+        do {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i),
+                             _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i)));
+            i += 16;
+        } while (i < len);
+    }
 #else
     std::memcpy(dst, src, 16);
     if (__builtin_expect(len > 16, 0)) {
@@ -899,6 +944,28 @@ static inline void wild_copy32(uint8_t* dst, const uint8_t* src, size_t len) {
             i += 32;
         } while (i < len);
     }
+#elif VELO_X86 && defined(__AVX2__)
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst),
+                        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src)));
+    if (__builtin_expect(len > 32, 0)) {
+        size_t i = 32;
+        do {
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i),
+                                _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + i)));
+            i += 32;
+        } while (i < len);
+    }
+#elif VELO_X86 && defined(__SSE2__)
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm_loadu_si128(reinterpret_cast<const __m128i*>(src)));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + 16), _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + 16)));
+    if (__builtin_expect(len > 32, 0)) {
+        size_t i = 32;
+        do {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i)));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i + 16), _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i + 16)));
+            i += 32;
+        } while (i < len);
+    }
 #else
     std::memcpy(dst, src, 32);
     if (__builtin_expect(len > 32, 0)) {
@@ -914,6 +981,19 @@ static inline void wild_sub_copy16(uint8_t* dst, const uint8_t* lit, const uint8
     if (__builtin_expect(len > 16, 0)) {
         size_t i = 16;
         do { vst1q_u8(dst + i, vaddq_u8(vld1q_u8(lit + i), vld1q_u8(ref + i))); i += 16; } while (i < len);
+    }
+#elif VELO_X86 && defined(__SSE2__)
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),
+                     _mm_add_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(lit)),
+                                  _mm_loadu_si128(reinterpret_cast<const __m128i*>(ref))));
+    if (__builtin_expect(len > 16, 0)) {
+        size_t i = 16;
+        do {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i),
+                             _mm_add_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(lit + i)),
+                                          _mm_loadu_si128(reinterpret_cast<const __m128i*>(ref + i))));
+            i += 16;
+        } while (i < len);
     }
 #else
     for (size_t i = 0; i < len; ++i) dst[i] = static_cast<uint8_t>(lit[i] + ref[i]);
@@ -940,6 +1020,37 @@ static inline void copy_overlap_wild(uint8_t* dst, const uint8_t* src, uint32_t 
         size_t i = step;
         while (i < len) { vst1q_u8(dst + i, tile); i += step; }
     }
+#elif VELO_X86 && defined(__SSSE3__)
+    if (off == 1) {
+  #if defined(__AVX2__)
+        __m256i v = _mm256_set1_epi8(static_cast<char>(*src));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), v);
+        if (__builtin_expect(len > 32, 0)) {
+            size_t i = 32;
+            do { _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), v); i += 32; } while (i < len);
+        }
+  #else
+        __m128i v = _mm_set1_epi8(static_cast<char>(*src));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), v);
+        if (__builtin_expect(len > 16, 0)) {
+            size_t i = 16;
+            do { _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), v); i += 16; } while (i < len);
+        }
+  #endif
+        return;
+    }
+    __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+    __m128i idx = _mm_load_si128(reinterpret_cast<const __m128i*>(OVERLAP_SHUF[off]));
+    __m128i tile = _mm_shuffle_epi8(v, idx);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), tile);
+    if (__builtin_expect(len > 16, 0)) {
+        size_t step = OVERLAP_STEP[off];
+        size_t i = step;
+        while (i < len) {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), tile);
+            i += step;
+        }
+    }
 #else
     for (size_t i = 0; i < len; ++i) dst[i] = src[i];
 #endif
@@ -965,8 +1076,8 @@ static __attribute__((noinline)) bool execute_lz_block(
     const uint8_t* __restrict lit_buf, size_t num_lits,
     const uint8_t* __restrict cmd_buf, size_t num_seqs,
     const uint8_t* __restrict off_raw, const uint8_t* off_raw_end,
-    const uint8_t* __restrict xll_ptr, const uint8_t* xll_end,
-    const uint8_t* __restrict xml_ptr, const uint8_t* xml_end) {
+    const uint8_t* xll_ptr, const uint8_t* xll_end,
+    const uint8_t* xml_ptr, const uint8_t* xml_end) {
     uint8_t* __restrict op = out_base + block_pos;
     uint8_t* block_end = op + block_size;
     uint8_t* fast_end = (block_size > 64) ? (block_end - 64) : op;
